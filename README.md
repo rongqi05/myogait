@@ -12,6 +12,7 @@
 | 患侧上肢单独减力 | CMU 120 单段参考；左臂 32 条肌肉的 \(F_0\) 乘 0.7；策略冻结 | 10 s **14/20 走满**（P 报告口径）；随强度扫描，侧向运动与足滑等指标有变化 |
 | 患侧下肢单独减力 | 同一 CMU 120 参考；左腿 40 条肌肉的 \(F_0\) 乘 0.7；策略冻结 | **20/20 在约 3.1 s 跌倒** |
 | 完整肌力持杖行走基线 | CMU 136 参考；F0 全为 1.0；拐杖机器人接入同一 MuJoCo 场景；3 个配对种子；对称几何变体 | 无拐杖 / 随行不握持 / 左手 / 右手 **5 s 与 10 s 各 12/12 走满**；握点闭合偏差 +0.18 / −1.35 mm，全程 \|Δz\| ≤ 5.2 mm；握持使速度下降 8 %（左）/ 2 %（右），左握侧偏 1.25 m、右握 0.19 m |
+| 患者数据接入 | StrokePiG `Sub01/TVC03/BWA6`（患侧左）；C3D → SMPL-H 拟合 → GMR 重定向 → 朝向/起点规范化；官方 checkpoint 冻结、F0 全 1.0、无拐杖；3 个种子 | 三层对照：C3D 患侧膝 ROM 58.8° → 参考 32.4°（形状相关 0.92，但两侧各被加上 +24°/+43° 屈膝偏置）→ 回放 3/3 在 1.47–1.58 s **physical_fall**；策略在 0.6 s 内把两侧膝蹬直、拒绝蹲踞参考 |
 
 20 s 的“不跌倒”和“沿直线保持在阈值内”分别统计。当前 0.35 m 侧偏上限是本仓库预设的工程验收线，尚未用临床数据确定。上表的连续行走与减力实验采用不同参考，数值不能作为同一组配对比较。减力后尚未训练适应策略；跌倒结果反映冻结正常策略受到损伤参数扰动后的反应，不能直接称为偏瘫步态。
 
@@ -178,6 +179,80 @@ for c in A C D; do
 done
 .venv/bin/python scripts/run_crutch_baseline.py --mode compose --seeds 0
 ```
+
+## 患者数据接入（StrokePiG）
+
+把 StrokePiG 的临床 C3D 接成策略能跟踪的参考，先解决"患者动作能不能进这个平台"，不涉及减力、拐杖或训练。
+第一轮只导入**一位患者的一条无辅助行走试次**，完整肌力、冻结官方 checkpoint、无拐杖。
+
+数据放在已被 `artifacts/` 忽略规则覆盖的目录：
+
+| 项 | 路径 |
+| --- | --- |
+| Excel（0–100 % 步态周期归一化，`ReadMe` + `Sub01..Sub50`） | `artifacts/datasets/stroke50/excel/` |
+| C3D（50 个 `TVCnn` 文件夹，`BWA*.c3d` 为动态行走，`cal` 为静态标定） | `artifacts/datasets/stroke50/c3d/50_StrokePiG/` |
+| SMPL-H 授权模型（`SMPLH_{NEUTRAL,MALE,FEMALE}.pkl` 必须直接在目录下） | `~/.musclemimic/smpl` |
+
+`SubNN ↔ TVCnn` 的对应由 `SubjectChar.xlsx` 的列序（`TVC03..TVC60` 按文件夹名排序）给出，`Sub01` 对应 `TVC03`；
+对 `TVC03/BWA6` 用 C3D 膝角曲线与 Excel `Pside`/`Nside` 交叉核对，左膝与 `Pside` 相关 0.948、与 `Nside` 0.332，
+因此该试次患侧为**左**。其余受试者未逐个核验。
+
+```bash
+uv venv .venv-gmr --python 3.11
+uv pip install --python .venv-gmr/bin/python ezc3d openpyxl pandas \
+  general_motion_retargeting smplx torch joblib   # 上游 C3D 拟合 + GMR 重定向依赖
+
+# 1) Excel 对照 + 患侧判定（输出 C3D 单周期曲线与相关系数）
+.venv-gmr/bin/python scripts/patient_gait_reference.py --subject 1 \
+  --trial artifacts/datasets/stroke50/c3d/50_StrokePiG/TVC03/BWA6.c3d \
+  --out runs/patient_import/TVC03_BWA6_gait_cycle.npz
+
+# 2) C3D → SMPL-H 拟合 → GMR 重定向 → 规范化为朝向 0、起点在原点的参考
+.venv-gmr/bin/python scripts/import_patient_c3d.py \
+  --c3d artifacts/datasets/stroke50/c3d/50_StrokePiG/TVC03/BWA6.c3d \
+  --key Stroke50/TVC03/BWA6
+
+# 3) 冻结策略回放（每个种子一次独立 rollout）
+export PYTHONPATH="$PWD/external/MuscleMimic:$PWD/scripts"
+.venv/bin/python scripts/eval_walk.py --checkpoint artifacts/checkpoints/checkpoint_12500 \
+  --motion_path Stroke50/TVC03/BWA6 --start_step 0 --mode stochastic --seeds 0 1 2 \
+  --seconds 6.6 --horizon 660 --video \
+  --out_dir runs/patient_import/Stroke50/TVC03/BWA6
+
+# 4) 三层一致性（① 原始 C3D、② 重定向参考、③ 实际回放）
+.venv-gmr/bin/python scripts/patient_three_layer.py \
+  --gait_cycle runs/patient_import/TVC03_BWA6_gait_cycle.npz --key Stroke50/TVC03/BWA6 \
+  --eval_npz runs/patient_import/Stroke50/TVC03/BWA6/stochastic/stochastic_seed0.npz \
+  --out runs/patient_import/Stroke50/TVC03/BWA6/three_layer.png
+```
+
+**参考必须规范化。** 原始重定向结果带着受试者自己的实验室朝向与绝对起点（`TVC03/BWA6` 为 +178.7°、朝 −x 走，
+起点 `(1.09, 0.32)`），而本仓库 CMU/KIT 参考都是 `*_h000_rot000`。不规范化时第 0 帧状态在原点、参考在 1.14 m
+外且朝向差 179°，这是记账错误而不是步态问题。`import_patient_c3d.py` 默认绕 z 轴把前进方向转到 +x、
+把第 0 帧平移回原点（关节角与速度不变）；`--no-canonicalize` 只做软链接，`--link-only` 跳过拟合重做这一步。
+
+结果（`Stroke50/TVC03/BWA6`，6.82 s 原始片段 → 676 帧参考，3 个种子，6.6 s 窗口）：
+
+| 层 | 患侧（左）膝屈 ROM | 左右 ROM 比 | 与上一层的形状相关 |
+| --- | --- | --- | --- |
+| ① C3D 导出通道 | 58.8° | 3.05 | 与 Excel 患侧 0.948 |
+| ② MyoFullBody 参考 | 32.4°（保留 59 %） | 3.64 | 平均步态周期 **0.917** |
+| ③ 冻结策略回放 | 28.7° | — | **−0.42**，RMSE 35° |
+
+三个种子全部在 1.47–1.58 s **真实跌倒**（`physical_fall`，无隐式 reset、无参考结束终止），骨盆最低 0.29–0.33 m，
+躯干倾角 51–53°。最早偏离的量是**膝角**：复位时状态与参考完全一致，策略在 0.6 s 内把两侧膝从 28°/39° 蹬直到 0°/17°，
+而参考要求维持 30–51° 屈膝，随后骨盆下沉并侧向漂移。
+
+患侧膝屈的**时间结构**在 ①→② 保住了（相关 0.92），但 ② 给两侧都加上了 +24°/+43° 的屈膝偏置（蹲踞伪影），
+ROM 被压掉 41 %。所以当前阻塞点在参考生成，不在策略适应能力。`scripts/patient_three_layer.py` 的报告把这
+三层分开输出，避免把"重定向偏置"误读成"策略无法适应偏瘫步态"。
+
+`runs/patient_import/` 下的逐种子 JSON/CSV、回放 `.mp4`、三层对照图均未提交。本仓库的 10 s / 0.6 m/s / 0.35 m
+成功判据不适用于患者导入（该参考本身只有 0.262 m/s），这里看 `clip_completed_without_failure`，结果同样为否。
+本地缺 MoSh++ 的姿态先验与头标记相关文件（许可资产），Stage I 只能用弱 L2 姿态先验，蹲踞无法被先验抑制。
+已做的单因子实验：`stage1_iters` 4 → 16 时四个退火阶段损失**逐位相同**（阶段 3/4 在第 1 次迭代即停），
+所以形状求解不是迭代预算不足。蹲踞在 GMR 之前（SMPL 拟合本身左右膝最小屈曲就有 54°/45°）就已经存在，
+不能归因于重定向。下一步按性别模板、MoSh++ 姿态先验、非 JAX 求解器的顺序逐个试，判据是膝最小屈曲是否降到 ① 量级。
 
 ## 接下来的实验
 
