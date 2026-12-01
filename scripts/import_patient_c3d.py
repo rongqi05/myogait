@@ -50,15 +50,19 @@ def canonicalize(motion_npz: Path, out_npz: Path) -> dict:
     origin = xy[0].copy()
     qpos[:, :2] = (xy - origin) @ rot.T
 
-    # qpos[3:7] is (w, x, y, z); left-multiply by the yaw quaternion.
+    # qpos[3:7] is (w, x, y, z); left-multiply by the yaw quaternion.  The
+    # slices must be copied: qpos[:, 3:7] is a view, so writing qpos[:, 3]
+    # would silently change the qpos[:, 4:7] values still being read.
     yaw = np.array([np.cos(-heading / 2.0), 0.0, 0.0, np.sin(-heading / 2.0)])
-    quat = qpos[:, 3:7]
+    quat = np.array(qpos[:, 3:7], copy=True)
     w1, x1, y1, z1 = yaw
     w2, x2, y2, z2 = quat.T
-    qpos[:, 3] = w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2
-    qpos[:, 4] = w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2
-    qpos[:, 5] = w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2
-    qpos[:, 6] = w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2
+    rotated = np.empty_like(quat)
+    rotated[:, 0] = w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2
+    rotated[:, 1] = w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2
+    rotated[:, 2] = w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2
+    rotated[:, 3] = w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2
+    qpos[:, 3:7] = rotated
 
     if qvel is not None and qvel.shape[1] >= 6:
         qvel[:, :2] = qvel[:, :2] @ rot.T
