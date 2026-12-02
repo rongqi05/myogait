@@ -81,6 +81,72 @@ def canonicalize(motion_npz: Path, out_npz: Path) -> dict:
             "root_xy_after": qpos[0, :2].round(6).tolist()}
 
 
+def verify_reference(motion_npz: Path) -> dict:
+    """Geometric sanity check of the written reference.
+
+    A rigid rotation must leave the body's own lateral geometry intact, so the
+    left foot has to stay on the left of the right foot and the body has to face
+    the walking direction.  This is exactly what a broken quaternion composition
+    violates -- it once turned a legible walk into a crossed-legs pose that
+    toppled in 1.5 s -- so check it explicitly rather than trusting the maths.
+    """
+    d = np.load(motion_npz, allow_pickle=True)
+    qpos = np.asarray(d["qpos"], dtype=np.float64)
+    out = {"frames": int(qpos.shape[0]), "nan": bool(np.isnan(qpos).any())}
+    if out["nan"]:
+        return {**out, "verdict": "failed: NaN in qpos"}
+    try:
+        import mujoco
+        import musclemimic_models
+
+        xml = Path(musclemimic_models.__path__[0]) / "model/body/myofullbody.xml"
+        model = mujoco.MjModel.from_xml_path(str(xml))
+    except Exception as exc:  # model package not in this interpreter
+        return {**out, "verdict": f"skipped: {type(exc).__name__}"}
+
+    adr, a = {}, 0
+    for name, jtype in zip(d["joint_names"], d["jnt_type"]):
+        adr[str(name)] = a
+        a += {0: 7, 3: 1, 2: 1}.get(int(jtype), 1)
+
+    data = mujoco.MjData(model)
+    lf = model.site("l_foot_touch").id
+    rf = model.site("r_foot_touch").id
+    lh = model.site("hip_l").id
+    rh = model.site("hip_r").id
+    stride = max(1, qpos.shape[0] // 200)
+    sep, facing = [], []
+    for row in qpos[::stride]:
+        data.qpos[:] = 0.0
+        for name, src in adr.items():
+            jid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, name)
+            if jid < 0:
+                continue
+            w = {0: 7, 3: 1, 2: 1}.get(int(model.jnt_type[jid]), 1)
+            at = model.jnt_qposadr[jid]
+            data.qpos[at:at + w] = row[src:src + w]
+        mujoco.mj_kinematics(model, data)
+        sep.append(data.site_xpos[lf][1] - data.site_xpos[rf][1])
+        v = np.cross(data.site_xpos[lh] - data.site_xpos[rh], [0.0, 0.0, 1.0])
+        facing.append(v[:2] / max(np.linalg.norm(v[:2]), 1e-9))
+    sep = np.asarray(sep)
+    walk = qpos[-1, :2] - qpos[0, :2]
+    walk = walk / max(np.linalg.norm(walk), 1e-9)
+    face = np.mean(facing, axis=0)
+    angle = float(np.degrees(np.arctan2(face[0] * walk[1] - face[1] * walk[0], face @ walk)))
+
+    out.update({
+        "left_foot_on_left": round(float((sep > 0).mean()), 3),
+        "median_foot_separation_m": round(float(np.median(sep)), 4),
+        "facing_vs_walking_deg": round(angle, 1),
+        "root_xy_start": qpos[0, :2].round(4).tolist(),
+    })
+    ok = (out["left_foot_on_left"] >= 0.9 and abs(angle) <= 60.0
+          and np.linalg.norm(qpos[0, :2]) < 1e-3)
+    out["verdict"] = "ok" if ok else "FAILED (check canonicalisation)"
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--c3d", required=True, help="path to the dynamic (BWA) C3D trial")
@@ -137,7 +203,10 @@ def main() -> int:
     info = canonicalize(src, dst)
     print(f"[canonical] heading {info['heading_deg']:.2f} deg, origin {info['origin_xy']} "
           f"-> written {dst}")
-    return 0
+    check = verify_reference(dst)
+    print(f"[verify] {check['verdict']}: " + ", ".join(
+        f"{k}={v}" for k, v in check.items() if k != "verdict"))
+    return 0 if check["verdict"] == "ok" else 2
 
 
 if __name__ == "__main__":

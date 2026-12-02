@@ -133,8 +133,20 @@ def extension_minima(knee: np.ndarray, fps: float) -> np.ndarray:
 
 
 def mean_cycle(sig: np.ndarray, events: np.ndarray) -> tuple[np.ndarray | None, list[float]]:
+    """Mean cycle between consecutive events, keeping only cycles with a full swing.
+
+    ``extension_minima`` can fire twice inside one stride (small local dips), and
+    a cut landing inside a swing yields a cycle with a fraction of the real range.
+    Such truncated cycles are dropped: they are shorter than half the median
+    range, which a real partial stride never is.
+    """
     cycles = [cycle_normalise(sig, int(a), int(b)) for a, b in zip(events[:-1], events[1:])
               if b - a > 3]
+    if not cycles:
+        return None, []
+    roms = np.array([float(c.max() - c.min()) for c in cycles])
+    keep = roms >= 0.5 * float(np.median(roms))
+    cycles = [c for c, k in zip(cycles, keep) if k]
     if not cycles:
         return None, []
     return np.mean(cycles, axis=0), [round(float(c.max() - c.min()), 2) for c in cycles]
