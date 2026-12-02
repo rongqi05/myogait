@@ -4,6 +4,8 @@
 
 目前使用 [MuscleMimic](https://github.com/amathislab/musclemimic) 的 `mm-10m-2` 预训练策略与 MyoFullBody 肌肉骨骼模型。策略读取当前状态和运动参考，输出肌肉控制量；MuJoCo 计算肌肉、接触与人体运动。每个回合只在开始时重置一次，之后不周期性覆盖根节点位置。参考轨迹仍是运动模仿任务的目标，实验结果会受参考的速度、长度和朝向影响。
 
+参考运动有两个来源：公开数据集（CMU / KIT）的 AMASS 轨迹，以及从真实患者 C3D 重定向来的轨迹（StrokePiG）。后者用于回答"患者动作能不能进这个平台"，前者用于在没有患者数据干扰时做肌力和辅助的对照。
+
 ## 目前做到哪里
 
 | 实验 | 固定条件 | 结果 |
@@ -31,12 +33,17 @@
 | `env_step_snippet.py` | 底盘随行控制、辅助模式切换、握点对齐、力传感与最小验收；`python env_step_snippet.py` 可跑自检 |
 | `scripts/crutch_env.py` | 把 `crutch_robot.xml` 挂进人体 MuJoCo 场景（`mount` / `layout` / `reach`），并保证策略观测与动作维度不变 |
 | `scripts/run_crutch_baseline.py` | 完整肌力持杖基线：标定握点、四组条件（无拐杖 / 随行不握持 / 左握 / 右握）、逐种子指标与三组并排视频 |
+| `scripts/patient_gait_reference.py` | 患者 Excel 步态周期表与原始 C3D 对齐，判定患侧并核对 `SubNN ↔ TVCnn` 编号 |
+| `scripts/import_patient_c3d.py` | C3D → SMPL-H 拟合 → GMR 重定向 → 规范化为朝向 0、起点在原点的参考，并写入 `eval_walk.py` 读的 AMASS 缓存 |
+| `scripts/patient_three_layer.py` | 把 ① 原始 C3D、② 重定向参考、③ 实际回放分开统计，判断偏离最先出现在哪一层 |
 
 拐杖机器人可以通过 `scripts/crutch_env.py` 接入人体场景：拐杖以 `crutch/` 前缀挂到人体 spec 下，删除演示假手并按真实手部重建两条软连接，人体与拐杖共用同一 `MjModel` / `MjData`（合并后 `nq/nv/nu = 92/91/356`，人体仍在 `qpos[0:89]` / `ctrl[0:354]`）。观测与动作维度保持不变，同一参考帧下与纯人体模型的观测和策略动作逐元素相同。握持用 `connect`（球铰），只传力不传力矩。
 
 `crutch_robot.xml` 自身的演示把手在 1.30 m（离地 0.05 + 底盘 0.25 + 杆 1.00），而基线按参考姿态的手高重算杆长（见下节），不沿用这个演示值。`CrutchInterface.validate()` 会报出当前模型的手柄高度与相对手部参考高度之差。
 
-上游代码、checkpoint、重定向后的 `.npz` 与原始回放日志未随仓库提交。20 s 实验使用的 CMU 136 连续参考由五段同一受试者的运动拼接而成（28.37 s）；接缝做过姿态插值，尚需检查接缝附近动力学。构建该参考的数据处理脚本已从当前分支移除，可在历史提交 `bc8a8fe` 查阅。若本地没有相应 `.npz`，下面的 20 s 命令无法直接运行。
+患者数据的接入方式和公开数据集不同：上游把 C3D 拟合与重定向的结果写进 `~/.musclemimic/caches/C3D/`，而 `scripts/eval_walk.py` 通过 `amass_dataset_conf` 从 `~/.musclemimic/caches/AMASS/` 读参考。`scripts/import_patient_c3d.py` 负责把前者规范化后写进后者，所以 `--motion_path Stroke50/TVC03/BWA6` 和 `--motion_path KIT/314/...` 在评估脚本看来是同一种输入。详细步骤与实测结果见下面的"患者数据接入"一节。
+
+上游代码、checkpoint、重定向后的 `.npz`、患者 C3D/Excel 与原始回放日志均未随仓库提交。20 s 实验使用的 CMU 136 连续参考由五段同一受试者的运动拼接而成（28.37 s）；接缝做过姿态插值，尚需检查接缝附近动力学。构建该参考的数据处理脚本已从当前分支移除，可在历史提交 `bc8a8fe` 查阅。若本地没有相应 `.npz`，下面的 20 s 命令无法直接运行。
 
 ## 运行环境
 
@@ -195,12 +202,18 @@ done
 
 `SubNN ↔ TVCnn` 的对应由 `SubjectChar.xlsx` 的列序（`TVC03..TVC60` 按文件夹名排序）给出，`Sub01` 对应 `TVC03`；
 对 `TVC03/BWA6` 用 C3D 膝角曲线与 Excel `Pside`/`Nside` 交叉核对，左膝与 `Pside` 相关 0.948、与 `Nside` 0.332，
-因此该试次患侧为**左**。其余受试者未逐个核验。
+因此该试次患侧为**左**。`--screen` 对 47 名可评分受试者做了同一核对：分离度中位数 0.165，只有 10 名
+超过 0.5，TVC03 排第 7（0.616）——可用，但不唯一也不最好。选人之前先跑这一步。
 
 ```bash
 uv venv .venv-gmr --python 3.11
 uv pip install --python .venv-gmr/bin/python ezc3d openpyxl pandas \
   general_motion_retargeting smplx torch joblib   # 上游 C3D 拟合 + GMR 重定向依赖
+
+# 0) 先排序：哪名患者的标记质量能把患侧/健侧分开（步态周期切分后求相关）
+.venv-gmr/bin/python scripts/patient_gait_reference.py \
+  --screen artifacts/datasets/stroke50/c3d/50_StrokePiG \
+  --screen-csv runs/patient_import/screening.csv
 
 # 1) Excel 对照 + 患侧判定（输出 C3D 单周期曲线与相关系数）
 .venv-gmr/bin/python scripts/patient_gait_reference.py --subject 1 \
@@ -212,11 +225,12 @@ uv pip install --python .venv-gmr/bin/python ezc3d openpyxl pandas \
   --c3d artifacts/datasets/stroke50/c3d/50_StrokePiG/TVC03/BWA6.c3d \
   --key Stroke50/TVC03/BWA6
 
-# 3) 冻结策略回放（每个种子一次独立 rollout）
+# 3) 冻结策略回放（每个种子一次独立 rollout）；窗口取 8 s 略长于片段 6.75 s，
+#    这样终止原因会是 clip_end 而不是被窗口截断
 export PYTHONPATH="$PWD/external/MuscleMimic:$PWD/scripts"
 .venv/bin/python scripts/eval_walk.py --checkpoint artifacts/checkpoints/checkpoint_12500 \
   --motion_path Stroke50/TVC03/BWA6 --start_step 0 --mode stochastic --seeds 0 1 2 \
-  --seconds 6.6 --horizon 660 --video \
+  --seconds 8.0 --horizon 800 --video \
   --out_dir runs/patient_import/Stroke50/TVC03/BWA6
 
 # 4) 三层一致性（① 原始 C3D、② 重定向参考、③ 实际回放）
@@ -248,7 +262,7 @@ export PYTHONPATH="$PWD/external/MuscleMimic:$PWD/scripts"
 | ② MyoFullBody 参考 | 27.7–60.1°，ROM 32.4° | 38.2–47.1°，ROM 8.9° | 3.64 | 平均步态周期 **0.917** |
 | ③ 冻结策略回放 | −0.9–55.2°，ROM 56.1° | — | — | **+0.77**，RMSE 22° |
 
-三个种子都在 `ref_end = 675/675` 处因参考片段结束而终止（`clip_end`），全程无跌倒、无数值异常、无隐式 reset：
+三个种子都在 `ref_end = 675/676`（即参考最后一步）处因参考片段结束而终止（`clip_end`），全程无跌倒、无数值异常、无隐式 reset：
 
 | seed | 结束原因 | 时长 s | 前进速度 m/s | 最大侧偏 m | 骨盆/躯干倾角 ° | 最小骨盆高 m |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -279,6 +293,27 @@ Stage II 前 150 帧损失也逐位相同），所以形状求解不是迭代预
 
 ## 接下来的实验
 
+两条线现在都能跑通，但都还没到"能回答毕业设计问题"的程度。分开列，避免混在一起推进。
+
+### 患者数据线
+
+冻结策略已经能在患者参考上稳定走完整个片段（3/3，`clip_end`），所以接入本身不再是阻塞点。剩下的是
+"参考可不可信"和"策略该怎么适应"两件事：
+
+1. **逐帧标记点残差**（①b ↔ ②）：判定重定向是否失真的最直接指标。本轮只比了单一关节角，而层 ① 的
+   导出通道与标记几何本身就互相矛盾（膝屈最小值 3.5° vs 21°），所以偏置幅度有 +24° 和 +7° 两个值，未裁决。
+2. **姿态先验**：本地缺 MoSh++ 的 `pose_body_prior.pkl`（许可资产），Stage I/II 只有弱 L2 先验；
+   SMPL 拟合本身左右膝最小屈曲就有 54°/45°，这部分无法被先验抑制。`stage1_iters` 4 → 16 已试过、
+   损失逐位相同，说明不是迭代预算问题。
+3. **扩大样本**：本轮只有 1 名患者 1 条试次 2 个患侧周期。用 `--screen` 对 47 名可评分受试者排序后，
+   患侧/健侧曲线分离度（`|corr(C3D, Pside) − corr(C3D, Nside)|`）中位数只有 0.165，仅 10 名超过 0.5；
+   TVC03 排第 7（0.616），是可用样本之一但不是唯一或最好的。下一名患者应从这 10 名里挑，
+   并在导入前重跑相关性核对。TVC03 的健侧膝只屈到 15°（50 例中仅 5 例 < 25°），属非典型病例。
+4. **策略适应**：③ 保持节律（膝角相关 0.77）但每周期伸到 0°，走的是自己的直腿步态。要让它跟住患者的
+   屈膝步态，需要微调；按前几轮的经验，先确认参考可信再动策略，否则分不清是参考错还是训练错。
+
+### 拐杖辅助线
+
 几何与计时已经对齐：握点锚在掌心、杆长按闭合瞬间的掌心高度定、闭合前偏差在毫米级，整段行走的
 垂直偏差也保持在 ±5 mm。按预定判据，这排除了"靠加持杖侧手部目标救几何"这一支。仍然存在的问题是：
 
@@ -292,6 +327,9 @@ Stage II 前 150 帧损失也逐位相同），所以形状求解不是迭代预
 
 顺序建议：先做 1（代价小，直接减少启动冲量），再用更多种子确认 2 是否稳定，最后才考虑微调。
 
-**不是损伤后适应步态，也不是临床偏瘫步态**；F0 缩放不等于临床肌力分级。若两侧辅助效果的差值随
-上肢肌力改变符号，再估计转换区间及其不确定性，并用临床采集的 IMU、三维力传感器和上肢肌力资料验证。
-当前仓库已能接入刚性拐杖、完成完整肌力基线与对称侧别对照，但尚未得到侧别转换点。
+### 两条线的共同边界
+
+**不是损伤后适应步态，也不是临床偏瘫步态**；F0 缩放不等于临床肌力分级。患者参考目前只用于验证
+"动作能进平台"，没有与任何临床量表（FMA、步速）对照。若两侧辅助效果的差值随上肢肌力改变符号，
+再估计转换区间及其不确定性，并用临床采集的 IMU、三维力传感器和上肢肌力资料验证。当前仓库已能接入
+刚性拐杖与真实患者 C3D、完成完整肌力基线与对称侧别对照，但尚未得到侧别转换点。

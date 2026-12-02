@@ -17,6 +17,10 @@ both identifies the paretic side for the trial and checks the
 
     python scripts/patient_gait_reference.py --subject 1 --trial artifacts/.../TVC03/BWA6.c3d \
         --out runs/patient_import/TVC03/BWA6_gait_cycle.npz
+
+    # rank all subjects by marker quality before picking one
+    python scripts/patient_gait_reference.py --screen artifacts/datasets/stroke50/c3d/50_StrokePiG \
+        --screen-csv runs/patient_import/screening.csv
 """
 
 from __future__ import annotations
@@ -97,13 +101,99 @@ def shape_corr(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.dot(a, b) / d) if d > 0 else float("nan")
 
 
+def screen_one(i: int, excel: Path, cohort: Path) -> dict | None:
+    """Marker-quality score of subject ``i`` on its first dynamic trial."""
+    import glob
+
+    code = subject_code(i)
+    trials = sorted(glob.glob(str(cohort / code / "BWA*.c3d"))) if code else []
+    if not trials:
+        return None
+    ex = read_excel_subject(excel, i)
+    p_curve = resample101(ex["Pside_KneeAngles"])
+    n_curve = resample101(ex["Nside_KneeAngles"])
+    ch, meta = read_c3d(Path(trials[0]))
+    best = None
+    for side in ("L", "R"):
+        strikes = heel_strikes(ch[f"{side}HEE"], meta["rate_hz"])
+        if len(strikes) < 2:
+            continue
+        cyc = cycle_normalise(ch[f"{side}KneeAngles"][0], int(strikes[0]), int(strikes[1]))
+        rp, rn = shape_corr(cyc, p_curve), shape_corr(cyc, n_curve)
+        if best is None or rp > best[1]:
+            best = (side, rp, rn)
+    if best is None:
+        return None
+    side, rp, rn = best
+    return {"subject": f"Sub{i:02d}", "code": code, "trial": Path(trials[0]).name,
+            "side": side, "corr_paretic": round(rp, 4),
+            "corr_nonparetic": round(rn, 4), "separation": round(abs(rp - rn), 4)}
+
+
+def screen(cohort: Path, excel: Path, subjects: int = 50) -> list[dict]:
+    """Rank every subject by how cleanly the C3D matches the paretic Excel curve.
+
+    Selection matters: the paretic side is only identifiable when the two
+    published curves differ enough to tell apart, and marker quality decides
+    whether the C3D knee channel follows either.  ``separation`` is
+    ``|corr(c3d, Pside) - corr(c3d, Nside)|`` for the better-matching side, so
+    it is high only when the C3D picks out one side unambiguously.
+    """
+    rows = []
+    for i in range(1, subjects + 1):
+        try:
+            row = screen_one(i, excel, cohort)
+        except Exception as exc:  # unreadable sheet / C3D: skip, do not abort
+            print(f"[skip] Sub{i:02d}: {str(exc)[:70]}")
+            continue
+        if row:
+            rows.append(row)
+    return sorted(rows, key=lambda r: -r["separation"])
+
+
+def report_screening(rows: list[dict]) -> None:
+    if not rows:
+        print("no subject could be scored")
+        return
+    print(f"{'code':8} {'side':>4} {'corr_Pside':>11} {'corr_Nside':>11} {'separation':>11}")
+    for r in rows:
+        print(f"{r['code']:8} {r['side']:>4} {r['corr_paretic']:>11.3f} "
+              f"{r['corr_nonparetic']:>11.3f} {r['separation']:>11.3f}")
+    seps = np.array([r["separation"] for r in rows])
+    print(f"\n{len(rows)} subjects scored; median separation {np.median(seps):.3f}; "
+          f"separation > 0.5: {(seps > 0.5).sum()}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--subject", type=int, required=True, help="1..50, i.e. the SubNN sheet")
-    ap.add_argument("--trial", required=True, help="dynamic (BWA) C3D trial")
+    ap.add_argument("--subject", type=int, help="1..50, i.e. the SubNN sheet")
+    ap.add_argument("--trial", help="dynamic (BWA) C3D trial")
     ap.add_argument("--excel", default=str(EXCEL))
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out", help="output npz (default: runs/patient_import/<trial>_gait_cycle.npz)")
+    ap.add_argument("--screen", metavar="C3D_COHORT_DIR",
+                    help="rank every subject's marker quality instead of analysing one trial")
+    ap.add_argument("--screen-csv", help="write the screening table to this csv")
     args = ap.parse_args()
+
+    if args.screen:
+        rows = screen(Path(args.screen), Path(args.excel))
+        report_screening(rows)
+        if args.screen_csv and rows:
+            import csv
+
+            out = Path(args.screen_csv)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with out.open("w", newline="") as fh:
+                writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+                writer.writeheader()
+                writer.writerows(rows)
+            print(f"[wrote] {out}")
+        return 0
+
+    if args.subject is None or args.trial is None:
+        ap.error("--subject and --trial are required unless --screen is given")
+    if args.out is None:
+        args.out = f"runs/patient_import/{Path(args.trial).stem}_gait_cycle.npz"
 
     ex = read_excel_subject(Path(args.excel), args.subject)
     ch, meta = read_c3d(Path(args.trial))
