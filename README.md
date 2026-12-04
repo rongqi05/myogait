@@ -185,8 +185,16 @@ for c in A C D; do
   .venv/bin/python scripts/run_crutch_baseline.py --mode run --condition $c \
     --seeds 0 --seconds 10 --variant symmetric --video
 done
-.venv/bin/python scripts/run_crutch_baseline.py --mode compose --seeds 0
+.venv/bin/python scripts/run_crutch_baseline.py --mode compose --seeds 0 --compose_dir 10s_symmetric
 ```
+
+`--mode compose` 默认从 `--out_dir` 下**最新**的、同时含 A/C/D 三个视频的子目录取材；显式给
+`--compose_dir`（如上面的 `10s_symmetric`）更稳妥。这里曾有个缺陷：早先按目录名排序取最后一个，
+于是 `5s_symmetric` 会排在 `10s_symmetric` 之后，把旧的 5 s 视频拼进去——已改为按修改时间取最新。
+
+`--camera overview` 的机位已收紧到 2.9 m（原 4.4 m），这样双脚、持杖手和底盘能同时看清；`overview`
+只影响取景，不影响物理与指标。注意左右持杖用同一机位时，远离镜头那一侧的握持会被躯干挡住——
+要核对握点是否真的贴球，用 `--markers` 加 `--camera side`。
 
 ## 患者数据接入（StrokePiG）
 

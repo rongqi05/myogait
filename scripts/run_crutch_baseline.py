@@ -324,9 +324,11 @@ def run_condition(cond: str, seeds: list[int], seconds: float, out_dir: Path,
             cam.azimuth = 90.0
             cam.elevation = -5.0
         else:
-            cam.distance = 4.4
-            cam.azimuth = 133.0
-            cam.elevation = -11.0
+            # Close enough that the feet, the gripping hand and the chassis are
+            # all readable in one frame (a 1.8 m body needs ~2.4 m of view).
+            cam.distance = 2.9
+            cam.azimuth = 128.0
+            cam.elevation = -8.0
 
     summary = []
     for seed in seeds:
@@ -526,6 +528,8 @@ def main() -> int:
     ap.add_argument("--policy_mode", choices=["stochastic", "deterministic"], default="stochastic")
     ap.add_argument("--markers", action="store_true", help="draw spheres on the two palm points and the ball grip point")
     ap.add_argument("--camera", choices=["overview", "side"], default="overview")
+    ap.add_argument("--compose_dir", default=None,
+                    help="compose: subdirectory holding A/C/D_seedN.mp4 (default: newest)")
     ap.add_argument("--variant", choices=["paired", "symmetric"], default="paired",
                     help="paired: per-side offsets (asymmetric reference pose); "
                          "symmetric: one ball height, mirrored lateral offsets, comparable arm posture")
@@ -537,7 +541,7 @@ def main() -> int:
     if args.mode == "calibrate":
         return calibrate(out, max(args.seconds, 10.0), args.policy_mode, args.settle)
     if args.mode == "compose":
-        return compose(out, args.seeds)
+        return compose(out, args.seeds, args.compose_dir)
     calib = load_calibration(calib_path)
     t0 = time.time()
     geo = variant_geometry(calib, args.variant)
@@ -553,18 +557,28 @@ def main() -> int:
     return rc
 
 
-def compose(out: Path, seeds: list[int]) -> int:
+def compose(out: Path, seeds: list[int], subdir: str | None = None) -> int:
     import imageio.v2 as iio
     from PIL import Image, ImageDraw, ImageFont
 
     FONT = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
     seed = seeds[0]
-    tag = None
-    for d in sorted(p for p in out.iterdir() if p.is_dir()):
-        if (d / f"A_seed{seed}.mp4").exists():
-            tag = d
-    if tag is None:
-        raise SystemExit("no rendered videos found")
+
+    def _has_video(d: Path) -> bool:
+        return all((d / f"{c}_seed{seed}.mp4").exists() for c in ("A", "C", "D"))
+
+    if subdir:
+        tag = out / subdir
+        if not _has_video(tag):
+            raise SystemExit(f"{tag} does not hold A/C/D_seed{seed}.mp4")
+    else:
+        # Not alphabetical: "5s_symmetric" sorts after "10s_symmetric", so picking
+        # the last name silently stitched an older, shorter run. Take the newest.
+        candidates = [d for d in out.iterdir() if d.is_dir() and _has_video(d)]
+        if not candidates:
+            raise SystemExit("no rendered videos found (need A/C/D for one seed)")
+        tag = max(candidates, key=lambda d: (d / f"A_seed{seed}.mp4").stat().st_mtime)
+    print(f"[compose] using {tag}")
     panels = [("A", "无拐杖"), ("C", "左手持杖（患侧）"), ("D", "右手持杖（健侧）")]
     data, meta = {}, {}
     for c, _ in panels:
