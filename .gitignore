@@ -10,6 +10,8 @@ checkpoints/
 __pycache__/
 *.pyc
 
-# experiment output and local reports
+# experiment output: per-seed dumps, eval npz, rendered videos.  The written
+# reports (reports/*.md) and their figures are tracked; everything under runs/
+# is regenerable by the commands recorded in those reports.
 runs/
-reports/
+reports/video/

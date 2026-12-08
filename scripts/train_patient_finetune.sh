@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Short finetune of the official mm-10m-2 policy on ONE patient reference.
+#
+# Deliberate choices:
+#   * resume_from the official checkpoint and auto_resume=false, so a fresh run
+#     can never silently continue an older experiment and never overwrite it;
+#   * reset_lr_schedule_on_resume=true - the official run annealed a linear
+#     schedule to its 2.05e9-step budget, so resuming without resetting would
+#     restart at ~min_lr and learn nothing;
+#   * reward, network, num_steps and muscle definition untouched: only the
+#     reference changes, which keeps "did the gait improve" separable from
+#     "did the reward change";
+#   * no `|| true`: a failed run must show up in the exit code and the log.
+#
+# Measured on this laptop: 512 envs -> 6.99 GB peak VRAM, so the default 256
+# leaves headroom on an 8 GB card. One update takes ~4 s.
+#
+#   MOTION=Stroke50/TVC03/BWA6 UPDATES=20 bash scripts/train_patient_finetune.sh
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
+export PYTHONPATH="external/MuscleMimic:${PYTHONPATH:-}"
+
+MOTION="${MOTION:-Stroke50/TVC03/BWA6}"
+NENV="${NENV:-256}"; STEPS="${STEPS:-20}"; UPDATES="${UPDATES:-20}"
+MINIBATCHES="${MINIBATCHES:-16}"
+LR="${LR:-4e-4}"   # the official value; finetuning a converged policy may need less
+RESUME="${RESUME:-$PWD/artifacts/checkpoints/checkpoint_12500}"
+# ppo.py derives validation_interval = updates // validation.num, so validation.num
+# may never exceed the number of updates or that integer division is by zero.
+VNUM=$(( UPDATES < 2 ? 1 : 2 ))
+TAG="${TAG:-$(echo "$MOTION" | tr '/' '_')}"
+RUN="${RUN:-$PWD/runs/finetune/${TAG}_${NENV}x${STEPS}_${UPDATES}u}"
+mkdir -p "$RUN"
+TOTAL=$(( NENV * STEPS * UPDATES ))
+
+nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -lms 2000 > "$RUN/vram.txt" &
+MON=$!
+set +e
+/usr/bin/time -v .venv-train/bin/python external/MuscleMimic/fullbody/experiment.py --config-name=conf_fullbody \
+  wandb.mode=disabled \
+  experiment.env_params.num_envs="$NENV" experiment.num_envs="$NENV" \
+  experiment.ppo_config.num_steps="$STEPS" \
+  experiment.ppo_config.num_minibatches="$MINIBATCHES" \
+  'experiment.actor_hidden_layers=[1024,1024,1024,1024,1024]' \
+  'experiment.critic_hidden_layers=[1024,1024,1024,1024,1024]' \
+  +experiment.use_residual=true \
+  +experiment.residual_type=gated \
+  +experiment.residual_gate_init=-2.0 \
+  experiment.total_timesteps="$TOTAL" \
+  experiment.lr="$LR" \
+  experiment.resume_from="$RESUME" \
+  experiment.auto_resume=false \
+  experiment.reset_lr_schedule_on_resume=true \
+  experiment.validation.active=true \
+  experiment.validation.num="$VNUM" \
+  experiment.validation.num_envs=4 \
+  experiment.validation.num_steps=200 \
+  experiment.validation.video_frequency=1000 \
+  +experiment.task_factory.params.amass_dataset_conf.rel_dataset_path="[$MOTION]" \
+  experiment.task_factory.params.amass_dataset_conf.dataset_group=null \
+  +experiment.task_factory.params.amass_dataset_conf.retargeting_method=gmr \
+  +experiment.task_factory.params.amass_dataset_conf.gmr_config.offset_to_ground=false \
+  +experiment.task_factory.params.amass_dataset_conf.gmr_config.skip_body_data=true \
+  +experiment.validation.amass_dataset_conf.rel_dataset_path="[$MOTION]" \
+  experiment.validation.amass_dataset_conf.dataset_group=null \
+  +experiment.validation.amass_dataset_conf.retargeting_method=gmr \
+  +experiment.validation.amass_dataset_conf.gmr_config.offset_to_ground=false \
+  +experiment.validation.amass_dataset_conf.gmr_config.skip_body_data=true \
+  experiment.checkpoint_root="$RUN/checkpoints" \
+  "hydra.run.dir=$RUN/hydra" > "$RUN/train.log" 2>&1
+RC=$?
+set -e
+kill $MON 2>/dev/null || true
+echo "run dir: $RUN"
+echo "exit code: $RC"
+echo "peak VRAM MiB: $(sort -n "$RUN/vram.txt" | tail -1)"
+grep -E "Maximum resident|Elapsed \(wall" "$RUN/train.log" || true
+exit $RC
