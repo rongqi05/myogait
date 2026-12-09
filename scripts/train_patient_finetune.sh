@@ -26,6 +26,12 @@ NENV="${NENV:-256}"; STEPS="${STEPS:-20}"; UPDATES="${UPDATES:-20}"
 MINIBATCHES="${MINIBATCHES:-16}"
 LR="${LR:-4e-4}"   # the official value; finetuning a converged policy may need less
 RESUME="${RESUME:-$PWD/artifacts/checkpoints/checkpoint_12500}"
+# Optional single-joint tracking gate on the imitation reward (default: off, so
+# the reward is unchanged). GATE_JOINT=null keeps it disabled.
+GATE_JOINT="${GATE_JOINT:-null}"
+GATE_LAMBDA="${GATE_LAMBDA:-0.0}"
+GATE_SIGMA_DEG="${GATE_SIGMA_DEG:-10.0}"
+SEED="${SEED:-0}"
 # ppo.py derives validation_interval = updates // validation.num, so validation.num
 # may never exceed the number of updates or that integer division is by zero.
 VNUM=$(( UPDATES < 2 ? 1 : 2 ))
@@ -52,11 +58,15 @@ set +e
   experiment.resume_from="$RESUME" \
   experiment.auto_resume=false \
   experiment.reset_lr_schedule_on_resume=true \
+  experiment.n_seeds=1 "experiment.seeds=[$SEED]" \
   experiment.validation.active=true \
   experiment.validation.num="$VNUM" \
   experiment.validation.num_envs=4 \
   experiment.validation.num_steps=200 \
   experiment.validation.video_frequency=1000 \
+  "experiment.env_params.reward_params.joint_track_gate_joint=$GATE_JOINT" \
+  "experiment.env_params.reward_params.joint_track_gate_lambda=$GATE_LAMBDA" \
+  "experiment.env_params.reward_params.joint_track_gate_sigma_deg=$GATE_SIGMA_DEG" \
   +experiment.task_factory.params.amass_dataset_conf.rel_dataset_path="[$MOTION]" \
   experiment.task_factory.params.amass_dataset_conf.dataset_group=null \
   +experiment.task_factory.params.amass_dataset_conf.retargeting_method=gmr \

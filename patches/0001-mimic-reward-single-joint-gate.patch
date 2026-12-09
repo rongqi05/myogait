@@ -1,0 +1,182 @@
+diff --git a/fullbody/conf_fullbody.yaml b/fullbody/conf_fullbody.yaml
+index 50c8365..27d4e36 100644
+--- a/fullbody/conf_fullbody.yaml
++++ b/fullbody/conf_fullbody.yaml
+@@ -73,6 +73,12 @@ experiment:
+       action_rate_coeff: 0.0
+       activation_energy_coeff: 0.0
+       use_mean_exp_reward: false
++      # Optional single-joint tracking gate on the imitation reward. Off by
++      # default (joint null / lambda 0.0 leaves the reward bit-identical).
++      # See reports/right_knee_reward_ab.md for the experiment that turns it on.
++      joint_track_gate_joint: null
++      joint_track_gate_lambda: 0.0
++      joint_track_gate_sigma_deg: 10.0
+       sites_for_mimic:
+         - pelvis_mimic
+         - upper_body_mimic
+diff --git a/musclemimic/algorithms/ppo/runner.py b/musclemimic/algorithms/ppo/runner.py
+index a3e552c..9ab4b8a 100644
+--- a/musclemimic/algorithms/ppo/runner.py
++++ b/musclemimic/algorithms/ppo/runner.py
+@@ -617,6 +617,9 @@ def train(
+                         "err/joint_vel": float(train_m.err_joint_vel),
+                         "err/site_abs": float(train_m.err_site_abs),
+                         "err/rpos": float(train_m.err_rpos),
++                        "reward/mimic_original": float(train_m.reward_mimic_original),
++                        "reward/joint_gate_error_deg": float(train_m.joint_gate_error_deg),
++                        "reward/joint_gate_factor": float(train_m.joint_gate_factor),
+                     }
+                     if adaptive_term_enabled:
+                         log["curriculum/termination_threshold"] = float(thresh)
+@@ -1076,6 +1079,9 @@ def _compute_training_metrics(traj_batch, config):
+     err_joint_vel = jnp.mean(info["err_joint_vel"])
+     err_site_abs = jnp.mean(info["err_site_abs"])
+     err_rpos = jnp.mean(info["err_rpos"])
++    reward_mimic_original = jnp.mean(info["reward_mimic_original"])
++    joint_gate_error_deg = jnp.mean(info["joint_gate_error_deg"])
++    joint_gate_factor = jnp.mean(info["joint_gate_factor"])
+ 
+     return SummaryMetrics(
+         mean_episode_return=jnp.where(
+@@ -1110,6 +1116,9 @@ def _compute_training_metrics(traj_batch, config):
+         err_joint_vel=err_joint_vel,
+         err_site_abs=err_site_abs,
+         err_rpos=err_rpos,
++        reward_mimic_original=reward_mimic_original,
++        joint_gate_error_deg=joint_gate_error_deg,
++        joint_gate_factor=joint_gate_factor,
+     )
+ 
+ 
+diff --git a/musclemimic/core/reward/trajectory_based.py b/musclemimic/core/reward/trajectory_based.py
+index 7185b40..713f961 100644
+--- a/musclemimic/core/reward/trajectory_based.py
++++ b/musclemimic/core/reward/trajectory_based.py
+@@ -276,6 +276,38 @@ class MimicReward(TrajectoryBasedReward):
+             except Exception:
+                 pass
+ 
++        # Optional single-joint tracking gate, disabled by default. When enabled it
++        # multiplies the (non-negative) imitation reward by
++        #   1 - lambda * (1 - exp(-0.5 * ((q_sim - q_ref) / sigma)^2))
++        # for one named hinge joint, leaving the penalties and the clipping at the
++        # end of __call__ untouched. With lambda == 0.0 no arithmetic is performed,
++        # so the reward is bit-identical to the ungated implementation.
++        self._joint_gate_joint = kwargs.get("joint_track_gate_joint", None)
++        self._joint_gate_lambda = float(kwargs.get("joint_track_gate_lambda", 0.0) or 0.0)
++        self._joint_gate_sigma = np.deg2rad(float(kwargs.get("joint_track_gate_sigma_deg", 10.0)))
++        self._joint_gate_qpos_in_ind = None
++        if self._joint_gate_joint is not None:
++            jnt_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, self._joint_gate_joint)
++            if jnt_id < 0:
++                raise ValueError(f"joint_track_gate_joint={self._joint_gate_joint!r} is not a joint of the model")
++            gate_qpos_ids = np.asarray(mj_jntid2qposid(jnt_id, model)).ravel()
++            if gate_qpos_ids.size != 1:
++                raise ValueError(
++                    f"joint_track_gate_joint={self._joint_gate_joint!r} must be a 1-DoF joint, "
++                    f"got {gate_qpos_ids.size} qpos entries"
++                )
++            hit = np.where(self._qpos_ind == int(gate_qpos_ids[0]))[0]
++            if hit.size != 1:
++                raise ValueError(
++                    f"joint_track_gate_joint={self._joint_gate_joint!r} is not part of joints_for_mimic, "
++                    "so its qpos is not available to the reward"
++                )
++            self._joint_gate_qpos_in_ind = int(hit[0])
++            if self._joint_gate_sigma <= 0.0:
++                raise ValueError("joint_track_gate_sigma_deg must be > 0")
++            if not 0.0 <= self._joint_gate_lambda <= 1.0:
++                raise ValueError("joint_track_gate_lambda must lie in [0, 1]")
++
+ 
+     def init_state(self, env: Any,
+                    key: Any,
+@@ -589,6 +621,8 @@ class MimicReward(TrajectoryBasedReward):
+         total_penalities = backend.maximum(total_penalities, -1.0)
+ 
+         # calculate total reward
++        # Every term below is non-negative (weighted sums of exp), which is what
++        # makes the optional joint gate of the mimic part safe to apply.
+         total_reward = (self._qpos_w_sum * qpos_reward + qvel_w_sum * qvel_reward
+                         + self._root_pos_w_sum * root_pos_reward
+                         + root_vel_w_sum * root_vel_reward)
+@@ -597,6 +631,21 @@ class MimicReward(TrajectoryBasedReward):
+                         + self._rpos_w_sum * rpos_reward + self._rquat_w_sum * rangles_reward
+                         + self._rvel_w_sum * rvel_rot_reward + self._rvel_w_sum * rvel_lin_reward)
+ 
++        # Optional single-joint tracking gate on the imitation part only. Both
++        # qpos and qpos_traj are indexed with self._qpos_ind, so the gate compares
++        # the simulated and the reference value of the same joint at the same
++        # control step (the reference frame was already advanced by one in
++        # _mjx_simulation_post_step / _simulation_post_step before this call).
++        mimic_reward_original = total_reward
++        joint_gate_factor = 1.0
++        joint_gate_error = 0.0
++        if self._joint_gate_qpos_in_ind is not None and self._joint_gate_lambda > 0.0:
++            gate_idx = self._joint_gate_qpos_in_ind
++            joint_gate_error = qpos[gate_idx] - qpos_traj[gate_idx]
++            gate_score = backend.exp(-0.5 * backend.square(joint_gate_error / self._joint_gate_sigma))
++            joint_gate_factor = 1.0 - self._joint_gate_lambda * (1.0 - gate_score)
++            total_reward = mimic_reward_original * joint_gate_factor
++
+         total_reward = total_reward + total_penalities
+ 
+         # clip to positive values
+@@ -661,6 +710,12 @@ class MimicReward(TrajectoryBasedReward):
+             "err_joint_vel": err_joint_vel,
+             "err_site_abs": err_site_abs,
+             "err_rpos": err_rpos,
++            # Ungated imitation sum, the gate's own inputs, and its factor. Always
++            # present so the training info pytree keeps a static structure; with the
++            # gate off they are the identity values (error 0, factor 1).
++            "reward_mimic_original": mimic_reward_original,
++            "joint_gate_error_deg": backend.rad2deg(joint_gate_error),
++            "joint_gate_factor": joint_gate_factor,
+         }
+         if len(self._rel_site_ids) > 1:
+             reward_info["reward_rpos"] = rpos_reward
+diff --git a/musclemimic/core/wrappers/mjx.py b/musclemimic/core/wrappers/mjx.py
+index 4e80366..7036d69 100644
+--- a/musclemimic/core/wrappers/mjx.py
++++ b/musclemimic/core/wrappers/mjx.py
+@@ -186,6 +186,10 @@ class SummaryMetrics:
+     err_joint_vel: float = 0.0
+     err_site_abs: float = 0.0
+     err_rpos: float = 0.0
++    # Optional single-joint tracking gate diagnostics (identity when the gate is off)
++    reward_mimic_original: float = 0.0
++    joint_gate_error_deg: float = 0.0
++    joint_gate_factor: float = 1.0
+ 
+ 
+ @struct.dataclass
+diff --git a/musclemimic/runner/engine.py b/musclemimic/runner/engine.py
+index 373317a..273e8ee 100644
+--- a/musclemimic/runner/engine.py
++++ b/musclemimic/runner/engine.py
+@@ -309,6 +309,24 @@ def build_logging_callback(env, config, agent_conf, use_wandb, hooks: Experiment
+ 
+         if use_wandb:
+             _wandb.log(log_dict, step=current_timestep)
++        else:
++            # With wandb disabled nothing else records the training metrics, which
++            # makes those runs unauditable. Keep a compact one-line trace of the
++            # reward accounting instead of dumping the whole dict every update.
++            keys = (
++                "reward/total",
++                "reward/mimic_original",
++                "reward/joint_gate_error_deg",
++                "reward/joint_gate_factor",
++                "reward/penalty",
++                "err/joint_pos",
++                "PPO/early_termination_rate",
++            )
++            trace = " ".join(f"{k}={float(log_dict[k]):.5f}" for k in keys if k in log_dict)
++            logger.info(
++                f"[metrics step={current_timestep} return={float(log_dict.get('Mean Episode Return', 0.0)):.4f} "
++                f"len={float(log_dict.get('Mean Episode Length', 0.0)):.1f}] {trace}"
++            )
+ 
+         # Trigger validation video recording.
+         if (

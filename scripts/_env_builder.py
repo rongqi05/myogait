@@ -55,6 +55,7 @@ def build_eval_bundle(
     terminal_state_type: str | None = None,
     terminal_state_params: dict[str, float] | None = None,
     horizon: int | None = None,
+    reward_params_override: dict[str, Any] | None = None,
 ) -> EvalBundle:
     _resolve_hf_endpoint()
 
@@ -80,6 +81,10 @@ def build_eval_bundle(
         config.experiment.task_factory.params.amass_dataset_conf.dataset_group = motion_group
 
     play_env_params = OmegaConf.to_container(config.experiment.env_params, resolve=True)
+    if reward_params_override:
+        merged_reward = dict(play_env_params.get("reward_params") or {})
+        merged_reward.update(reward_params_override)
+        play_env_params["reward_params"] = merged_reward
     apply_eval_terminal_defaults(play_env_params, config, strict_termination)
     if terminal_state_type is not None:
         play_env_params["terminal_state_type"] = terminal_state_type
