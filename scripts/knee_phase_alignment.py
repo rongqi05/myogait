@@ -137,11 +137,16 @@ def from_qpos(npz_path: str, joint_names=None, jnt_type=None) -> dict:
                       for k in ("l_foot", "r_foot", "l_toes", "r_toes")]
         footxy[t, 0] = data.site_xpos[sites["l_foot"]][:2]
         footxy[t, 1] = data.site_xpos[sites["r_foot"]][:2]
-    out = {"fps": fps, "frames": int(len(qpos)), "source": str(npz_path)}
+    out = {"fps": fps, "frames": int(len(qpos)), "source": str(npz_path),
+           # Raw contact-point heights so callers can define contact from geometry
+           # instead of from speed, the same way the C3D markers are treated.
+           "site_heights": heights,
+           "site_order": ("l_foot", "r_foot", "l_toes", "r_toes")}
     for k, side in enumerate(("left", "right")):
         suf = "l" if side == "left" else "r"
         out[side] = {"knee": np.degrees(qpos[:, adr[f"knee_angle_{suf}"]]),
-                     "foot_xy": footxy[:, k]}
+                     "foot_xy": footxy[:, k],
+                     "foot_heights": np.stack([heights[:, k], heights[:, k + 2]], axis=1)}
         # An eval episode records the simulation's own foot contact force.  Use it
         # when present: a foot in the playback is still moving while it carries
         # load (it rotates about the planted toe), so the speed rule cuts one real

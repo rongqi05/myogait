@@ -1,0 +1,4 @@
+layer,cycles,rom_full_deg,stance_range_deg,stance_range_sd,most_extended_at_s_after_hs,most_extended_at_frac_of_stance,stance_s,cycle_s,stance_fraction,common_stance_range_deg,waveform_corr_vs_patient,waveform_best_lag_frac,grounded_fraction,right_grounded_fraction,median_lowest_foot_clearance_m,knee_mean_deg,contact_rule
+患者 C3D,3,19.27,17.19,1.57,0.473,0.412,1.173,1.747,0.671,14.47,,,,0.663,,5.16,"min(RHEE,RTOE) height < min + 15 mm"
+GMR 参考,3,8.9,4.66,0.57,0.747,0.806,0.94,1.75,0.537,4.3,0.771,-0.02,0.459,0.16,0.0173,43.78,足端水平速度 < 0.15 m/s（同样的合并规则）
+冻结回放（3 个种子合并）,11,42.68,21.8,3.63,0.74,0.618,1.144,1.557,0.744,18.25,0.585,-0.17,0.997,0.719,0.0026,16.12,记录的足地接触力 > 20 N（间隔 < 0.15 s 合并，短于 0.1 s 丢弃）
