@@ -26,12 +26,24 @@ NENV="${NENV:-256}"; STEPS="${STEPS:-20}"; UPDATES="${UPDATES:-20}"
 MINIBATCHES="${MINIBATCHES:-16}"
 LR="${LR:-4e-4}"   # the official value; finetuning a converged policy may need less
 RESUME="${RESUME:-$PWD/artifacts/checkpoints/checkpoint_12500}"
-# Optional single-joint tracking gate on the imitation reward (default: off, so
-# the reward is unchanged). GATE_JOINT=null keeps it disabled.
-GATE_JOINT="${GATE_JOINT:-null}"
-GATE_LAMBDA="${GATE_LAMBDA:-0.0}"
-GATE_SIGMA_DEG="${GATE_SIGMA_DEG:-10.0}"
+# The single-joint reward gate tried on 2026-12-09 was withdrawn (see
+# reports/right_knee_reward_ab.md): it moved the right-knee error by -0.14 % and
+# cost one fall. This launcher therefore targets the unmodified upstream reward.
+# To re-run that experiment, apply patches/apply_mimic_gate.sh first and add
+#   experiment.env_params.reward_params.joint_track_gate_joint=knee_angle_r
+#   experiment.env_params.reward_params.joint_track_gate_lambda=0.15
+#   experiment.env_params.reward_params.joint_track_gate_sigma_deg=10.0
+# through EXTRA_ARGS below.
 SEED="${SEED:-0}"
+# Extra Hydra overrides appended verbatim, one flag per shell word. Used to
+# re-create the withdrawn gate experiment without editing this script:
+#   EXTRA_ARGS="experiment.env_params.reward_params.joint_track_gate_joint=knee_angle_r \
+#               experiment.env_params.reward_params.joint_track_gate_lambda=0.15 \
+#               experiment.env_params.reward_params.joint_track_gate_sigma_deg=10.0"
+EXTRA_ARGS_ARR=()
+if [ -n "${EXTRA_ARGS:-}" ]; then
+  read -r -a EXTRA_ARGS_ARR <<< "$EXTRA_ARGS"
+fi
 # ppo.py derives validation_interval = updates // validation.num, so validation.num
 # may never exceed the number of updates or that integer division is by zero.
 VNUM=$(( UPDATES < 2 ? 1 : 2 ))
@@ -64,9 +76,6 @@ set +e
   experiment.validation.num_envs=4 \
   experiment.validation.num_steps=200 \
   experiment.validation.video_frequency=1000 \
-  "experiment.env_params.reward_params.joint_track_gate_joint=$GATE_JOINT" \
-  "experiment.env_params.reward_params.joint_track_gate_lambda=$GATE_LAMBDA" \
-  "experiment.env_params.reward_params.joint_track_gate_sigma_deg=$GATE_SIGMA_DEG" \
   +experiment.task_factory.params.amass_dataset_conf.rel_dataset_path="[$MOTION]" \
   experiment.task_factory.params.amass_dataset_conf.dataset_group=null \
   +experiment.task_factory.params.amass_dataset_conf.retargeting_method=gmr \
@@ -77,6 +86,7 @@ set +e
   +experiment.validation.amass_dataset_conf.retargeting_method=gmr \
   +experiment.validation.amass_dataset_conf.gmr_config.offset_to_ground=false \
   +experiment.validation.amass_dataset_conf.gmr_config.skip_body_data=true \
+  "${EXTRA_ARGS_ARR[@]}" \
   experiment.checkpoint_root="$RUN/checkpoints" \
   "hydra.run.dir=$RUN/hydra" > "$RUN/train.log" 2>&1
 RC=$?

@@ -1,5 +1,12 @@
 # 右膝跟踪奖励的单因素 A/B：λ_right = 0 对 0.15
 
+> **状态：已撤回（2026-12-10）。** 由于未通过，对策略的这一处调整已撤销：
+> `external/MuscleMimic` 已用 `bash patches/apply_mimic_gate.sh --reverse` 回退到上游
+> `47b653d` 的原实现（`MimicReward` 不含 gate，`conf_fullbody.yaml` 不含 gate 配置，
+> `train_patient_finetune.sh` 也不再传这三个覆盖项），微调出来的 A/B checkpoint 不再被任何脚本引用。
+> 补丁文件、脚本、逐种子数据与本文保留在此，作为"这条路走不通"的记录；
+> 要重跑本实验，先 `bash patches/apply_mimic_gate.sh` 再按第九节的命令加回三个覆盖项。
+
 **判定：未通过。** 在相同参考、相同官方 checkpoint、相同训练预算下，把右膝逐帧跟踪项乘进模仿奖励
 （λ_right = 0.15）没有把右膝误差降下来：8 个种子的配对 RMSE 只从 26.40° 变到 26.36°（−0.14%），
 预先固定的主比较（种子 0–2）反而变差 2.6%。行走保住了 3/3，但种子 6 在 3.00 s 物理跌倒。
@@ -298,22 +305,28 @@ factor = 0.865 ± 0.026，**64% 的帧 factor < 0.86**（即已被压到下限�
 
 ## 九、复现
 
+**注意：这一节在默认状态下不能直接跑**——gate 已撤回，必须先打补丁，并在训练命令里加回
+三个 `reward_params` 覆盖项（启动脚本已不再传它们）。
+
 ```bash
 export PYTHONPATH="$PWD/external/MuscleMimic:$PWD/scripts"
 
-# 0) 打补丁（本机 external/ 已被忽略，补丁在仓库里）
+# 0) 打补丁（本机 external/ 已被忽略，补丁在仓库里）；跑完用 --reverse 撤回
 bash patches/apply_mimic_gate.sh
 
 # 1) 训练前验证（4 项，约 3 min）
 .venv/bin/python scripts/gate_selfcheck.py --out_dir runs/gate_selfcheck
 
-# 2) 等预算 A/B（各约 3 min，单进程 64 环境，峰值显存 ~6.9 GB）
+# 2) 等预算 A/B（各约 3 min，单进程 64 环境，峰值显存 ~6.9 GB）。
+#    两组唯一的差别是 EXTRA_ARGS 里的 lambda（0.0 / 0.15）。
+GATE_EXTRA="experiment.env_params.reward_params.joint_track_gate_joint=knee_angle_r \
+  experiment.env_params.reward_params.joint_track_gate_sigma_deg=10.0"
 MOTION=Stroke50/TVC03/BWA6 NENV=64 STEPS=20 UPDATES=100 MINIBATCHES=8 LR=5e-5 SEED=0 \
-  GATE_JOINT=knee_angle_r GATE_LAMBDA=0.0  RUN=$PWD/runs/finetune/ab_A_64x20_100u \
-  bash scripts/train_patient_finetune.sh
+  EXTRA_ARGS="$GATE_EXTRA experiment.env_params.reward_params.joint_track_gate_lambda=0.0" \
+  RUN=$PWD/runs/finetune/ab_A_64x20_100u bash scripts/train_patient_finetune.sh
 MOTION=Stroke50/TVC03/BWA6 NENV=64 STEPS=20 UPDATES=100 MINIBATCHES=8 LR=5e-5 SEED=0 \
-  GATE_JOINT=knee_angle_r GATE_LAMBDA=0.15 RUN=$PWD/runs/finetune/ab_B_64x20_100u \
-  bash scripts/train_patient_finetune.sh
+  EXTRA_ARGS="$GATE_EXTRA experiment.env_params.reward_params.joint_track_gate_lambda=0.15" \
+  RUN=$PWD/runs/finetune/ab_B_64x20_100u bash scripts/train_patient_finetune.sh
 
 # 3) 评估：3 个 arm × 种子 0–7（每个种子一次独立回合）
 A_CKPT=$(ls -d runs/finetune/ab_A_64x20_100u/checkpoints/*/checkpoint_12600)

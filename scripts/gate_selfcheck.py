@@ -98,6 +98,12 @@ def _rollout(checkpoint: str, motion: str, gate_lambda: float, n_steps: int, see
     env = bundle.env
     model, data = env_model(env), env_data(env)
     reward = env._reward_function
+    if not hasattr(reward, "_joint_gate_qpos_in_ind"):
+        raise SystemExit(
+            "MimicReward has no joint_track_gate_* support: the patch was withdrawn from\n"
+            "external/MuscleMimic. Re-apply it first:\n"
+            "    bash patches/apply_mimic_gate.sh"
+        )
     knee_addr = int(reward._qpos_ind[reward._joint_gate_qpos_in_ind])
 
     def act(ts, obs, rng):
