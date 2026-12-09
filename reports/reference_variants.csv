@@ -1,0 +1,4 @@
+variant,path,right_stance_range_deg,right_stance_range_sd,right_stance_per_window,right_time_to_max_ext_s,right_time_per_window,left_stance_range_deg,right_rom_deg,right_knee_mean_deg,left_rom_deg,right_frac_within_15mm,right_penetration_mm,left_penetration_mm,right_stance_drift_m,left_stance_drift_m,pelvis_mean_m
+base,/home/zrq/.musclemimic/caches/AMASS/MyoFullBody/gmr/Stroke50/TVC03/BWA6.npz,5.19,0.91,"[6.7, 4.6, 4.3, 5.2]",0.785,"[0.74, 0.86, 0.77, 0.77]",27.72,8.9,43.78,32.37,0.796,-4.57,-4.35,0.249,0.018,0.9787
+knee30,/home/zrq/.musclemimic/caches/C3D/MyoFullBody/gmr/BWA6_knee2.npz,11.86,2.58,"[15.3, 11.6, 8.1, 12.4]",0.568,"[0.41, 0.62, 0.61, 0.63]",26.82,15.31,41.96,35.57,0.794,-4.48,-4.35,0.247,0.014,0.9816
+knee80,/home/zrq/.musclemimic/caches/C3D/MyoFullBody/gmr/BWA6_knee80.npz,13.69,2.96,"[17.6, 13.9, 9.3, 14.0]",0.513,"[0.38, 0.45, 0.6, 0.62]",26.89,17.61,41.65,35.89,0.794,-4.49,-4.35,0.244,0.014,0.9822

@@ -14,6 +14,10 @@
    0 mm（贴地），整段只有 4.6 mm 的穿地；整段抬一个**固定 +4.6 mm** 就消除全部穿地，
    而膝角逐帧不变（0.000e+00，代码自检通过）。所以"策略为了够地面而伸膝"这个假设**不成立**。
 4. 因此 σ=10°→25° 的奖励实验没有启动；下一步应改 **GMR 的膝相对屈伸约束**（§8）。
+5. **已经改了并达标**（§9）：在 GMR 的 IK 里只加一个 `knee_angle_r` 的
+   `PostureTask`（相对着地时的屈伸变化），`w_knee=80` 时承重期变化
+   **5.19° → 13.69°**（目标 ≥12°）、最伸直时刻 **0.79 s → 0.51 s**（目标 0.47–0.55 s），
+   而脚贴地比例、穿地、左膝都只差 ±3%。
 
 ## 1. 各层按自己的事件（原始口径）
 
@@ -169,9 +173,56 @@ cost         = w_knee · (Δθ_model(t) − Δθ_target(t))²
 | 足底滑动 | — | 不增加 | 位置约束未被破坏的旁证 |
 
 若加了膝项、承重期变化仍到不了 12°，再考虑调 `damping` 或改用关节点位置重定向
-（见 [重定向链路审计](retargeting_audit.md) 的 A/C 两处）。
+（见 [重定向链路审计](retargeting_audit.md) 的 A/C 两处）。**这一项已在 §9 执行并达标。**
 
-## 9. 复现
+## 9. 已执行：给 GMR 加一项膝相对屈伸约束
+
+**改法**（`scripts/retarget_knee_relative.py`）：在 GMR 的 mink IK 任务表里追加一个
+`PostureTask`，cost 只非零在 `knee_angle_r` 这一个 DOF 上，目标每帧设为
+
+```
+target(t) = knee_ref(t_HS) + [ flex_SMPL(t) − flex_SMPL(t_HS) ]
+```
+
+* 分层来源：**水平**（`knee_ref(t_HS)`）取现有参考在它自己的着地时刻的值，
+  **形状**（相对项）取 SMPL-H 拟合。两者都在同一次着地时刻取样，所以固定零位差被抵消。
+* 着地时刻用患者的 4 个支撑期起点（0.25 / 2.02 / 3.78 / 5.49 s）。
+* 其余一切不动：IK 权重表、`damping=0.5`、`solver=daqp`、ground offset、拟合与 shape 全部沿用。
+* IK 看到的仍是 227 帧（33.28 fps），输出再插值回 100 Hz / 676 帧，与现有参考同一流程。
+* 产物写进新缓存名（`BWA6_knee30` / `BWA6_knee80`），**现有参考没有被覆盖**。
+
+**剂量-响应**（都在患者同一批支撑期窗口上量）：
+
+| 变体 | 右膝承重期变化 | 逐窗口 | 最伸直时刻 | 逐窗口 | 右膝 ROM | 右膝均值 |
+|---|---|---|---|---|---|---|
+| 现有参考 | 5.19° | 6.7/4.6/4.3/5.2 | 0.79 s | 0.74/0.86/0.77/0.77 | 8.9° | 43.8° |
+| `w_knee=30` | 11.86° | 15.3/11.6/8.1/12.4 | 0.57 s | 0.41/0.62/0.61/0.63 | 15.3° | 42.0° |
+| **`w_knee=80`** | **13.69°** | 17.6/13.9/9.3/14.0 | **0.51 s** | 0.38/0.45/0.60/0.62 | **17.6°** | 41.7° |
+
+**判据核对**（首轮目标写在 §8）：
+
+| 判据 | 目标 | `w_knee=80` | 结论 |
+|---|---|---|---|
+| 承重期膝变化 | ≥12° | **13.69°**（+164%） | 达标 |
+| 最伸直时刻 | 0.47–0.55 s | **0.51 s** | 达标 |
+| 右脚 ≤15 mm 帧比例 | ≥75% | 79.4% | 达标（基线 79.6%） |
+| 穿地（最小间隙） | 不差于 −4.6 mm | −4.5 mm | 达标 |
+| 左膝承重期变化 | 下降 <10% | 27.72→26.89（−3.0%） | 达标 |
+| 骨盆均值 | 不要求 | 0.9787→0.9822（+3.5 mm） | 记录 |
+
+配合 §5 的层次定位，这条链现在闭合了：SMPL-H 保留 86%，只加**一项**膝约束就把 GMR 从 31% 推到
+13.69/16.60 = **82%**，而且峰值时刻 0.51 s 与患者的 0.47 s、SMPL 的 0.50 s 同量级。
+
+**注意三件事**：
+
+1. `w_knee` 是自由参数，30→80 让承重期变化从 11.9 涨到 13.7 就基本饱和；这只是两点标定，
+   不是最优值。`gain=0.5` 未做扫描。
+2. 这两个变体**只写进了 C3D 缓存**，没有链接进 `AMASS` 缓存，所以**当前所有回放仍在用旧参考**。
+   要用新参考回放，得走 `import_patient_c3d.py --link-only` 那一类链接步骤。
+3. 足底滑动的对照只做到"每次支撑内趾端位移 0.249→0.244 m"这种上界代理（含足跟-足尖滚动），
+   **不是**真正的接触点滑移；两种变体差 <2%，没有变化的迹象，但没有验证过。
+
+## 10. 复现
 
 ```bash
 export PYTHONPATH="$PWD/external/MuscleMimic:$PWD/scripts"
@@ -184,6 +235,14 @@ export PYTHONPATH="$PWD/external/MuscleMimic:$PWD/scripts"
 
 # 足底几何间隙（§6），只需要 MuJoCo
 .venv/bin/python scripts/reference_foot_clearance.py --key Stroke50/TVC03/BWA6
+
+# 重跑 GMR 并加膝约束（§9），写出新缓存名，不动现有参考
+.venv-gmr/bin/python scripts/retarget_knee_relative.py --w_knee 80 --gain 0.5 \
+    --name BWA6_knee80 --tag knee80
+
+# 把变体与基线放在同一套判据上打分
+.venv/bin/python scripts/compare_reference_variants.py \
+    --variant "knee80=$HOME/.musclemimic/caches/C3D/MyoFullBody/gmr/BWA6_knee80.npz"
 ```
 
 产物：`runs/right_knee_layers/layers.json`、`runs/right_knee_samewindow/samewindow.json`、
@@ -191,7 +250,7 @@ export PYTHONPATH="$PWD/external/MuscleMimic:$PWD/scripts"
 表 [right_knee_layers.csv](right_knee_layers.csv)、[right_knee_samewindow.csv](right_knee_samewindow.csv)、
 [reference_clearance.csv](reference_clearance.csv)；图见 §2、§5、§6。
 
-## 10. 局限
+## 11. 局限
 
 * 患者与参考各只有 3 个完整周期；SMPL 的逐窗口 SD 达 3.1°（其中一个窗口只有 9.6°），
   86% 这个保持率的不确定度约 ±10 个百分点。
