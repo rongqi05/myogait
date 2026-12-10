@@ -130,15 +130,23 @@ def main() -> int:
 
     logging.getLogger().removeHandler(cap)
 
+    # Expected right-knee ROM per reference key, so a single-key check is still
+    # meaningful (and a wrong file -- e.g. 8.9 deg when 17.6 was asked for -- fails).
+    EXPECTED_ROM = {"BWA6": 8.90, "BWA6_knee30": 15.31, "BWA6_knee80": 17.61}
+
+    def expect_rom(key: str) -> float | None:
+        return EXPECTED_ROM.get(Path(key).name)
+
     base, var = rows[0], rows[1] if len(rows) > 1 else None
-    checks = {
-        "base_loaded_from_amass": base["loaded_matches_expected"],
-        "base_rom_about_8p9": abs(base["knee_rom_deg"] - 8.9) < 0.5,
-    }
+    checks = {}
+    for row in rows:
+        exp = expect_rom(row["key"])
+        name = Path(row["key"]).name
+        checks[f"{name}_loaded_from_amass"] = row["loaded_matches_expected"]
+        if exp is not None:
+            checks[f"{name}_rom_matches_{exp}"] = abs(row["knee_rom_deg"] - exp) < 0.5
     if var is not None:
         checks.update({
-            "variant_loaded_from_amass": var["loaded_matches_expected"],
-            "variant_rom_about_17p6": abs(var["knee_rom_deg"] - 17.6) < 0.5,
             "distinct_content": base["loaded_qpos_digest"] != var["loaded_qpos_digest"],
             "same_frame_count": base["frames"] == var["frames"],
             "same_control_dt": abs(base["control_dt"] - var["control_dt"]) < 1e-9,
