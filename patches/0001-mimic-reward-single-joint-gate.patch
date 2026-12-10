@@ -8,7 +8,7 @@ index 50c8365..27d4e36 100644
        use_mean_exp_reward: false
 +      # Optional single-joint tracking gate on the imitation reward. Off by
 +      # default (joint null / lambda 0.0 leaves the reward bit-identical).
-+      # See reports/right_knee_reward_ab.md for the experiment that turns it on.
++      # See reports/policy_finetune_attempts.md (section 2) for that experiment.
 +      joint_track_gate_joint: null
 +      joint_track_gate_lambda: 0.0
 +      joint_track_gate_sigma_deg: 10.0

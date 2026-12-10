@@ -27,7 +27,7 @@ MINIBATCHES="${MINIBATCHES:-16}"
 LR="${LR:-4e-4}"   # the official value; finetuning a converged policy may need less
 RESUME="${RESUME:-$PWD/artifacts/checkpoints/checkpoint_12500}"
 # The single-joint reward gate tried on 2026-12-09 was withdrawn (see
-# reports/right_knee_reward_ab.md): it moved the right-knee error by -0.14 % and
+# reports/policy_finetune_attempts.md §2): it moved the right-knee error by -0.14 % and
 # cost one fall. This launcher therefore targets the unmodified upstream reward.
 # To re-run that experiment, apply patches/apply_mimic_gate.sh first and add
 #   experiment.env_params.reward_params.joint_track_gate_joint=knee_angle_r

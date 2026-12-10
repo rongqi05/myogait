@@ -22,6 +22,10 @@ Run (needs ezc3d for the patient layer, so use the GMR venv)::
 
     PYTHONPATH=external/MuscleMimic:scripts .venv-gmr/bin/python \\
         scripts/analyze_knee80_finetune.py
+
+Per-seed numbers and the judgement are written under ``runs/`` (regenerable);
+only the figure under ``reports/figures/`` is tracked.  The written summary of
+the three finetune attempts is ``reports/policy_finetune_attempts.md``.
 """
 
 from __future__ import annotations
@@ -146,7 +150,7 @@ def main() -> int:
     ap.add_argument("--windows_json", default=str(PATIENT_WINDOWS_JSON))
     ap.add_argument("--checkpoint", default="artifacts/checkpoints/checkpoint_12500")
     ap.add_argument("--out_dir", default="runs/knee80_finetune_eval")
-    ap.add_argument("--table", default="reports/knee80_finetune_perseed.csv")
+    ap.add_argument("--table", default="runs/knee80_finetune_eval/perseed.csv")
     ap.add_argument("--figure", default="reports/figures/knee80_finetune_knee.png")
     args = ap.parse_args()
 
