@@ -185,7 +185,8 @@ def replay_seed(model, data, n_sub, z, geom_sets, floor, bodies, forward):
 
     rec = {k: [] for k in ("t", "fn_l", "fn_r", "v_l", "v_r", "vmax_l", "vmax_r",
                            "n_l", "n_r", "yaw_foot_left", "yaw_foot_right",
-                           "yaw_pelvis", "com", "foot_left", "foot_right", "root")}
+                           "yaw_pelvis", "com", "foot_left", "foot_right", "root",
+                           "ref_step", "i_ctrl")}
     err_q = err_v = 0.0
     for k in range(n - 1):
         data.qpos[:] = qpos[k]
@@ -205,6 +206,8 @@ def replay_seed(model, data, n_sub, z, geom_sets, floor, bodies, forward):
             sl, sr = side_summary(pts, "left"), side_summary(pts, "right")
             com = np.asarray(data.subtree_com[1], float).copy()
             rec["t"].append(t_base + (i_sub + 1) * dt_phys)
+            rec["ref_step"].append(int(z["ref_step"][k + 1]))
+            rec["i_ctrl"].append(int(k + 1))
             rec["fn_l"].append(sl["fn"])
             rec["fn_r"].append(sr["fn"])
             rec["v_l"].append(sl["v"])
