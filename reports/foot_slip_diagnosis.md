@@ -126,9 +126,10 @@
 
 ## 7. 量级对照：同一模型在旧参考上的正常承重
 
-`BWA6` + 冻结策略（8/8 走完，种子 0–2，`reports/foot_slip_base.csv`）：
-每次承重累计滑移右脚 4.1–7.5 cm、左脚 3.8–8.8 cm（另有一例 67.3 cm 的离群回合），承重期平均滑速 **3.1–10.1 cm/s**。
-承重子步滑速分位：中位 **2.1–3.9**、p90 8.5–19.8、p99 30–182 cm/s。
+`BWA6` + 冻结策略（8/8 走完，8 个种子，`reports/foot_slip_base.csv`）：
+每次承重累计滑移中位 右脚 4.90 cm、左脚 6.29 cm（范围 4.0–7.9 / 3.6–67.3，后者是唯一离群回合），
+承重期平均滑速中位 4.1 / 4.5 cm/s（范围 3.4–8.5 / 3.1–10.1）。
+承重子步滑速分位：中位 **2.1–3.9**、p90 6.2–20.9、p99 30–182 cm/s。
 
 knee80 冻结组走完回合：中位 2.6、p90 8.0–10.6；微调走完回合 seed 0：中位 3.5、**p90 29.1**。
 结论：**换参考本身就已经把量级抬到了"正常范围的上沿"**（正常回合的 p90 是 8–20 cm/s），
@@ -171,9 +172,9 @@ knee80 冻结组走完回合：中位 2.6、p90 8.0–10.6；微调走完回合 
 PYTHONPATH=external/MuscleMimic:scripts .venv/bin/python scripts/foot_slip_diagnostic.py --self-check
 # 2 ms 子步重建 + 逐种子表（16 个回合，约 16 s）
 PYTHONPATH=external/MuscleMimic:scripts .venv/bin/python scripts/foot_slip_diagnostic.py
-# 旧参考对照（BWA6 + 冻结，种子 0–2）
+# 旧参考对照（BWA6 + 冻结，8 个种子）
 PYTHONPATH=external/MuscleMimic:scripts .venv/bin/python scripts/foot_slip_diagnostic.py \
-  --frozen_root runs/right_knee_fix --frozen_arm base --arms frozen --seeds 0 1 2 \
+  --frozen_root runs/right_knee_fix --frozen_arm base --arms frozen --seeds 0 1 2 3 4 5 6 7 \
   --out_dir runs/foot_slip_diag_base --table reports/foot_slip_base.csv
 # 配对表、分解表、分离时刻、图
 PYTHONPATH=external/MuscleMimic:scripts .venv/bin/python scripts/analyze_foot_slip.py
