@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
-"""Evaluate the frozen base policy with (and without) the trained residual head.
+"""Evaluate a Phase-C2 residual head with the *same* rollout code as the baselines.
 
-Like-for-like against the base: same seeds, same battery, same ``--base_noise_scale``
-for the frozen policy.  The residual path calls exactly the same
-``residual_policy.residual_mean`` / ``apply_residual`` used by the trainer, so a
-zero-initialised head reproduces the base bit-exactly.
+A thin driver around ``eval_walk.rollout``: it passes the residual head (plus its
+feature normaliser and beta) into the frozen walk, so all the metrics used
+throughout this project (forward distance, v/v_ref, lateral deviation, heading
+error, right-knee stance excursion and touchdown-to-extension delay, residual
+``||da||_rms`` and saturation rate) are produced by the identical code path as
+the base-policy runs and can be compared like for like.
+
+Per-seed JSON/NPZ land in ``<out>/<arm>/`` with the eval_walk layout, plus a
+combined ``<out>.json`` with the aggregate statistics (Wilson 95 % completion
+interval, median survival, etc.).
 
 Usage::
 
     PYTHONPATH=external/MuscleMimic:scripts .venv/bin/python scripts/eval_residual.py \
-        --motion Stroke50/TVC03/BWA6_knee80 --head runs/residual_c2_cpu/residual_head.npz \
-        --base_noise_scale 0.0 --seeds 0 1 2 3 4 5 6 7 --out runs/phaseC/eval_residual
+        --motion_path Stroke50/TVC03/BWA6_knee80 --head runs/residual_c2_mjx/run_b1/residual_head_u300.npz \
+        --arm residual --noise_scale 1.0 --seeds 100 101 ... --seconds 8 --horizon 800 --f0_left_lower 1.0 \
+        --out runs/phaseC2/eval/knee80_res_b1
 """
 from __future__ import annotations
 
@@ -18,86 +25,66 @@ import argparse
 import json
 from pathlib import Path
 
-import jax
-import jax.numpy as jnp
-import numpy as np
-
-from _env_builder import build_eval_bundle, env_data, env_model
-from eval_walk import make_policy_fn
-from residual_policy import BETA_RES, apply_residual, feature_indices, features, residual_mean
-
-
-def run_seed(bundle, head, seed, seconds, use_head, base_noise_scale):
-    env = bundle.env
-    model, data = env_model(env), env_data(env)
-    idx = feature_indices(model)
-    ts0 = bundle.agent_state.train_state
-    policy = make_policy_fn(bundle.agent_conf,
-                            deterministic=base_noise_scale == 0.0,
-                            noise_scale=base_noise_scale)
-    _apply = jax.jit(lambda u, d, b: apply_residual(u, d, b))
-    _mean = jax.jit(lambda p, phi, b: residual_mean(p, phi, b))
-
-    rng = jax.random.key(seed)
-    obs = env.reset()
-    ts = ts0
-    n = int(round(seconds / float(env.dt)))
-    t0 = None
-    for _ in range(n):
-        if t0 is None:
-            t0 = float(data.time)
-        rng, _rng = jax.random.split(rng)
-        a, ts = policy(ts, obs, _rng)
-        a = np.asarray(a, np.float32)
-        if use_head:
-            ref = env.th.get_current_traj_data(env._additional_carry, np)
-            phi = features(model, data, idx,
-                           ref_knee_r=float(ref.qpos[idx["knee_r"]]),
-                           ref_knee_l=float(ref.qpos[idx["knee_l"]]),
-                           alpha_f0=1.0)
-            mu = np.asarray(_mean(head, jnp.asarray(phi)[None], BETA_RES))[0]
-            a = np.asarray(_apply(jnp.asarray(a), jnp.asarray(mu), BETA_RES))
-        obs, _r, _ab, done, _info = env.step(np.atleast_2d(a))
-        if bool(np.asarray(done).reshape(-1)[0]):
-            break
-    dur = float(data.time) - float(t0)
-    q = np.asarray(data.qpos, float)
-    return {"seed": seed, "duration_s": round(dur, 2), "survived": bool(dur >= seconds - 0.1),
-            "final_root_xy": [round(float(v), 2) for v in q[:2]]}
+from eval_walk import rollout
+from summarize_c2 import arm_stats, wilson
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--motion", default="Stroke50/TVC03/BWA6_knee80")
     ap.add_argument("--checkpoint", default="artifacts/checkpoints/checkpoint_12500")
-    ap.add_argument("--head", default="runs/residual_c2_cpu/residual_head.npz")
+    ap.add_argument("--motion_path", default="Stroke50/TVC03/BWA6_knee80")
+    ap.add_argument("--head", default=None, help="residual head .npz (omit for the base arm)")
+    ap.add_argument("--arm", default="residual", help="sub-directory name (residual / base)")
+    ap.add_argument("--mode", choices=("stochastic", "deterministic"), default="stochastic")
+    ap.add_argument("--noise_scale", type=float, default=1.0,
+                    help="base-policy noise multiplier: 0.0 = deterministic base, 1.0 = PPO sampling")
     ap.add_argument("--seeds", type=int, nargs="+", default=list(range(8)))
     ap.add_argument("--seconds", type=float, default=8.0)
-    ap.add_argument("--base_noise_scale", type=float, default=1.0,
-                    help="noise multiplier of the frozen base policy (1.0 = as trained, 0.0 = deterministic)")
-    ap.add_argument("--out", default="runs/phaseC/eval_residual")
+    ap.add_argument("--horizon", type=int, default=800)
+    ap.add_argument("--start_step", type=int, default=0)
+    ap.add_argument("--f0_left_lower", type=float, default=1.0)
+    ap.add_argument("--out", default="runs/phaseC2/eval/residual")
     args = ap.parse_args()
 
-    bundle = build_eval_bundle(checkpoint_path=args.checkpoint, motion_path=args.motion,
-                               horizon=int(args.seconds * 100) + 20)
-    head = {k: jnp.asarray(v) for k, v in np.load(args.head).items()} if Path(args.head).exists() else None
+    out_dir = Path(args.out) / args.arm
+    out_dir.mkdir(parents=True, exist_ok=True)
 
-    out = {"base_noise_scale": args.base_noise_scale, "head": args.head, "motion": args.motion}
-    for use_head in (False, True):
-        if use_head and head is None:
-            continue
-        key = "residual" if use_head else "base"
-        rows = []
-        for s in args.seeds:
-            r = run_seed(bundle, head, s, args.seconds, use_head, args.base_noise_scale)
-            rows.append(r)
-            print(f"{key:9s} seed {s}: dur={r['duration_s']:.2f} survived={r['survived']}", flush=True)
-        out[key] = {"survived": sum(r["survived"] for r in rows), "n": len(rows), "rows": rows}
-        print(f"== {key}: {out[key]['survived']}/{out[key]['n']} survived {args.seconds:.0f} s")
+    rows = []
+    for seed in args.seeds:
+        r = rollout(
+            checkpoint=args.checkpoint,
+            motion_path=args.motion_path,
+            mode=args.mode,
+            seed=seed,
+            out_dir=out_dir,
+            seconds=args.seconds,
+            start_step=args.start_step,
+            horizon=args.horizon,
+            f0_left_lower=args.f0_left_lower,
+            noise_scale=args.noise_scale,
+            residual_head=args.head,
+        )
+        rows.append(r)
+        print(f"[{args.arm}] seed {seed}: reason={r['reason']:18s} dur={r['duration_s']:5.2f}s "
+              f"fwd={r['forward_distance']:5.2f} lat={r['max_lateral_deviation']:4.2f} "
+              f"res_rms={r.get('residual_rms_mean', float('nan')):.4f}", flush=True)
 
+    st = arm_stats(str(out_dir), knee_adr=66, battery=args.seconds)
+    st["config"] = {
+        "checkpoint": args.checkpoint, "motion_path": args.motion_path, "head": args.head,
+        "mode": args.mode, "noise_scale": args.noise_scale, "seconds": args.seconds,
+        "horizon": args.horizon, "start_step": args.start_step, "f0_left_lower": args.f0_left_lower,
+    }
+    if st["n"]:
+        lo, hi = wilson(st["completed"], st["n"])
+        st["wilson95"] = [round(lo, 4), round(hi, 4)]
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(str(args.out) + ".json").write_text(json.dumps(out, indent=2))
-    print("wrote", args.out + ".json")
+    Path(str(args.out) + ".json").write_text(json.dumps(st, indent=2))
+    print(f"\n== {args.arm}: {st['completed']}/{st['n']} completed "
+          f"({st['completion_rate']:.1%}, Wilson95 {st['wilson95']}), "
+          f"median {st['median_duration_s']} s, mean fwd {st['mean_forward_distance']} m, "
+          f"mean lat {st['mean_lateral_deviation']} m")
+    print("wrote", str(args.out) + ".json")
     return 0
 
 

@@ -44,6 +44,14 @@ STD_MAX = 0.15
 TOUCH_SENSORS = ("l_foot", "l_toes", "r_foot", "r_toes")
 FLIGHT_FORCE_N = 5.0
 
+# dims that are already bounded (w_L, w_R in [0,1]; alpha in [0.7, 1.0]) are left
+# out of the running statistics so their scale is not stretched by a tiny std.
+BOUNDED_DIMS = (14, 15, 18)
+NORM_STD_FLOOR = 1e-2
+NORM_CLIP = 10.0
+
+
+
 
 def _glorot(shape, key):
     import jax.numpy as jnp
@@ -135,6 +143,9 @@ def feature_indices(model):
         vadr.append(int(model.jnt_dofadr[j]))
     rk = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, "knee_angle_r")
     lk = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, "knee_angle_l")
+    com_body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "pelvis")
+    if com_body < 0:
+        raise RuntimeError("body 'pelvis' not found: cannot locate the whole-body CoM")
     sens = {}
     for name in TOUCH_SENSORS:
         sid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SENSOR, name)
@@ -145,7 +156,7 @@ def feature_indices(model):
         "qadr": np.asarray(qadr), "vadr": np.asarray(vadr),
         "root_q": np.arange(0, 7), "root_v": np.arange(0, 6),
         "knee_r": int(model.jnt_qposadr[rk]), "knee_l": int(model.jnt_qposadr[lk]),
-        "com_body": 1,
+        "com_body": int(com_body),
         "sens": sens,
         "sites": np.asarray([mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, f)
                              for f in ("left_toes_mimic", "right_toes_mimic")]),
@@ -200,3 +211,91 @@ def features(model, data, idx, ref_knee_r: float, ref_knee_l: float, alpha_f0: f
     return np.concatenate([
         angles, vels, [d_y, v_y], [w_l, w_r], [dk_r, dk_l, alpha_f0],
     ]).astype(np.float32)
+
+
+# ---------------------------------------------------------------------------
+# checkpoint I/O (single format for the CPU trainer, the MJX trainer and eval)
+# ---------------------------------------------------------------------------
+NORM_KEYS = ("norm_mean", "norm_var", "norm_count", "beta_res")
+
+
+class RunningNorm:
+    """Feature normaliser (RunningMeanStd) shared by rollout, PPO update and eval.
+
+    Bounded dims (``BOUNDED_DIMS``) keep mean 0 / var 1, i.e. pass through
+    untouched; every other dim is standardised with a std floor of
+    ``NORM_STD_FLOOR`` and clipped to +-``NORM_CLIP`` (see :func:`normalise`).
+    """
+
+    def __init__(self, dim: int, skip=BOUNDED_DIMS):
+        self.skip = tuple(skip)
+        self.mean = np.zeros(dim, np.float64)
+        self.var = np.ones(dim, np.float64)
+        self.count = 1e-4
+
+    def update(self, x) -> None:
+        x = np.asarray(x, np.float64)
+        if x.ndim == 1:
+            x = x[None]
+        b_mean = x.mean(axis=0)
+        b_var = x.var(axis=0)
+        b_n = x.shape[0]
+        d = b_mean - self.mean
+        tot = self.count + b_n
+        new_mean = self.mean + d * b_n / tot
+        new_var = (self.var * self.count + b_var * b_n + d ** 2 * self.count * b_n / tot) / tot
+        if self.skip:
+            idx = np.asarray([i for i in range(len(self.mean)) if i not in self.skip], dtype=int)
+            self.mean[idx] = new_mean[idx]
+            self.var[idx] = new_var[idx]
+        else:
+            self.mean, self.var = new_mean, new_var
+        self.count = tot
+
+    def __call__(self, x):
+        return normalise(x, self.mean, self.var)
+
+    def state_dict(self) -> dict:
+        return {"norm_mean": np.asarray(self.mean, np.float32),
+                "norm_var": np.asarray(self.var, np.float32),
+                "norm_count": np.asarray(self.count, np.float32)}
+
+
+def normalise(phi, norm_mean, norm_var):
+    """The one normalisation used at train time and at eval time.
+
+    Identical in numpy and jax: std floored at NORM_STD_FLOOR (var >= 1e-4) and
+    the output clipped to +-NORM_CLIP, so a rare feature can never blow up the
+    MLP input.
+    """
+    import numpy as _np
+
+    if isinstance(phi, _np.ndarray) and isinstance(norm_mean, _np.ndarray):
+        den = _np.sqrt(_np.maximum(norm_var, NORM_STD_FLOOR ** 2) + 1e-8)
+        return _np.clip((phi - norm_mean) / den, -NORM_CLIP, NORM_CLIP).astype(_np.float32)
+    import jax.numpy as jnp
+
+    den = jnp.sqrt(jnp.maximum(norm_var, NORM_STD_FLOOR ** 2) + 1e-8)
+    return jnp.clip((phi - norm_mean) / den, -NORM_CLIP, NORM_CLIP)
+
+
+def save_head(path, params, norm=None, beta_res: float = BETA_RES) -> None:
+    """Write actor+critic params, the feature normaliser and beta_res to one npz.
+
+    ``norm`` is a :class:`RunningNorm` (or its ``state_dict``).  The normaliser is
+    stored under ``NORM_KEYS`` so :func:`load_head` can split it back out.
+    """
+    payload = {k: np.asarray(v) for k, v in params.items()}
+    if norm is not None:
+        payload.update(norm.state_dict() if hasattr(norm, "state_dict") else dict(norm))
+    payload["beta_res"] = np.asarray(beta_res, np.float32)
+    np.savez(path, **payload)
+
+
+def load_head(path):
+    """Return (params, norm_dict, beta_res); norm_dict is {} for legacy heads."""
+    raw = np.load(path)
+    params = {k: raw[k] for k in raw.files if k not in NORM_KEYS}
+    norm = {k: raw[k] for k in ("norm_mean", "norm_var", "norm_count") if k in raw.files}
+    beta = float(raw["beta_res"]) if "beta_res" in raw.files else BETA_RES
+    return params, norm, beta

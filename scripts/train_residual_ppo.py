@@ -40,58 +40,35 @@ import optax
 
 from _env_builder import build_eval_bundle, env_data, env_model, scale_muscle_groups
 from eval_walk import make_policy_fn
-from residual_policy import (BETA_RES, FEATURE_DIM, apply_residual, critic_value,
-                             feature_indices, features, gaussian_logp, init_params,
-                             residual_mean, residual_std)
+from residual_policy import (BETA_RES, FEATURE_DIM, RunningNorm, apply_residual,
+                             critic_value, feature_indices, features, gaussian_logp,
+                             init_params, residual_mean, residual_std, save_head)
 from residual_ppo import CLIP_EPS, ppo_update
 
 
-class RunningNorm:
-    """Feature normaliser (RunningMeanStd) shared by rollout and PPO update."""
+def gae(rewards, values, done, absorbing, v_trunc, v_final, gamma=0.99, lam=0.95):
+    """GAE with the ``absorbing`` / ``done`` split.
 
-    def __init__(self, dim: int):
-        self.mean = np.zeros(dim, np.float64)
-        self.var = np.ones(dim, np.float64)
-        self.count = 1e-4
-
-    def update(self, x: np.ndarray) -> None:
-        x = np.asarray(x, np.float64)
-        if x.ndim == 1:
-            x = x[None]
-        b_mean = x.mean(axis=0)
-        b_var = x.var(axis=0)
-        b_n = x.shape[0]
-        delta = b_mean - self.mean
-        tot = self.count + b_n
-        self.mean += delta * b_n / tot
-        m_a = self.var * self.count
-        m_b = b_var * b_n
-        self.var = (m_a + m_b + delta ** 2 * self.count * b_n / tot) / tot
-        self.count = tot
-
-    def __call__(self, x: np.ndarray) -> np.ndarray:
-        return ((np.asarray(x, np.float64) - self.mean) / np.sqrt(self.var + 1e-8)).astype(np.float32)
-
-
-def gae(rewards, values, terminated, truncated_last, gamma=0.99, lam=0.95):
-    """GAE with a proper terminal/truncation split.
-
-    ``terminated`` marks a physical fall (bootstrap 0); ``truncated_last`` is the
-    value of the state after the final step, used only if the rollout did not end
-    in a termination (i.e. the episode was cut by the horizon).
+    * ``done``     - the episode ended at this step (fall *or* truncation): it
+                     breaks the GAE recursion.
+    * ``absorbing``- a physical fall: the bootstrap value is 0.
+    * ``done and not absorbing`` - a truncation (clip end / horizon): bootstrap
+                     with ``V(s_{t+1})`` of the terminal state, ``v_trunc[t]``.
+    * not done, last step of the rollout: bootstrap with ``v_final``, the value
+                     of the state after the rollout.
     """
     n = len(rewards)
     adv = np.zeros(n, np.float64)
     last = 0.0
     for t in reversed(range(n)):
-        if terminated[t]:
-            next_val, not_done = 0.0, 0.0
+        if done[t]:
+            next_val = 0.0 if absorbing[t] else float(v_trunc[t])
         elif t + 1 < n:
-            next_val, not_done = float(values[t + 1]), 1.0
+            next_val = float(values[t + 1])
         else:
-            next_val, not_done = float(truncated_last), 1.0
+            next_val = float(v_final)
         delta = rewards[t] + gamma * next_val - values[t]
-        last = delta + gamma * lam * not_done * last
+        last = delta + gamma * lam * (0.0 if done[t] else last)
         adv[t] = last
     return adv, adv + np.asarray(values, np.float64)
 
@@ -108,6 +85,8 @@ def main() -> int:
     ap.add_argument("--gamma", type=float, default=0.99)
     ap.add_argument("--lam", type=float, default=0.95)
     ap.add_argument("--clip_eps", type=float, default=CLIP_EPS)
+    ap.add_argument("--kl_stop", type=float, default=0.03,
+                    help="stop the PPO epochs of an update once approx_kl exceeds this")
     ap.add_argument("--vf_coef", type=float, default=0.5)
     ap.add_argument("--ent_coef", type=float, default=0.0)
     ap.add_argument("--beta_res", type=float, default=BETA_RES)
@@ -173,8 +152,8 @@ def main() -> int:
         obs = env.reset()
         ts = ts0
 
-        buf = {k: [] for k in ("phi", "delta", "logp", "r", "v", "term", "phi_raw")}
-        prev_delta = np.zeros(model.nu, np.float32)
+        buf = {k: [] for k in ("phi", "delta", "logp", "r", "v", "done", "abs", "v_trunc", "phi_raw")}
+        prev_mu = np.zeros(model.nu, np.float32)
         steps = 0
         episode_return = 0.0
         while steps < args.n_steps:
@@ -195,37 +174,49 @@ def main() -> int:
                                                    jnp.asarray(std))))
             value = float(np.asarray(_critic(params, phi_j))[0])
 
-            obs, reward, _ab, done, _info = env.step(np.atleast_2d(a_full))
+            obs, reward, absorbing_raw, done_raw, _info = env.step(np.atleast_2d(a_full))
             r = float(np.asarray(reward).reshape(-1)[0])
-            r -= args.res_penalty * float(np.mean(delta ** 2))
-            r -= args.res_smooth * float(np.mean((delta - prev_delta) ** 2))
-            prev_delta = delta
-            terminated = bool(np.asarray(done).reshape(-1)[0])
+            # regularise the deterministic residual mean, not the exploration noise
+            r -= args.res_penalty * float(np.mean(mu ** 2))
+            r -= args.res_smooth * float(np.mean((mu - prev_mu) ** 2))
+            prev_mu = mu
+            done = bool(np.asarray(done_raw).reshape(-1)[0])
+            absorbing = bool(np.asarray(absorbing_raw).reshape(-1)[0])
+
+            v_trunc = 0.0
+            if done and not absorbing:
+                # truncation: bootstrap V(s_{t+1}) from the terminal state (pre-reset)
+                phi_end = norm(raw_features(alpha))
+                v_trunc = float(np.asarray(_critic(params, jnp.asarray(phi_end)[None]))[0])
 
             buf["phi"].append(phi); buf["phi_raw"].append(phi_raw)
             buf["delta"].append(delta); buf["logp"].append(logp)
-            buf["r"].append(r); buf["v"].append(value); buf["term"].append(terminated)
+            buf["r"].append(r); buf["v"].append(value)
+            buf["done"].append(done); buf["abs"].append(absorbing); buf["v_trunc"].append(v_trunc)
             episode_return += r
             steps += 1
-            if terminated:
+            if done:
                 obs = env.reset()
                 ts = ts0
-                prev_delta = np.zeros(model.nu, np.float32)
+                prev_mu = np.zeros(model.nu, np.float32)
 
         phi_arr = np.asarray(buf["phi"], np.float32)
         delta_arr = np.asarray(buf["delta"], np.float32)
         logp_arr = np.asarray(buf["logp"], np.float32)
         val_arr = np.asarray(buf["v"], np.float32)
         rew_arr = np.asarray(buf["r"], np.float32)
-        term_arr = np.asarray(buf["term"], bool)
+        done_arr = np.asarray(buf["done"], bool)
+        abs_arr = np.asarray(buf["abs"], bool)
+        v_trunc_arr = np.asarray(buf["v_trunc"], np.float32)
 
-        # bootstrap value of the state after the last step (only used when truncated)
-        truncated_last = 0.0
-        if not term_arr[-1]:
+        # bootstrap value of the state after the rollout (only used if not done)
+        v_final = 0.0
+        if not done_arr[-1]:
             phi_end = norm(raw_features(alpha))
-            truncated_last = float(np.asarray(_critic(params, jnp.asarray(phi_end)[None]))[0])
+            v_final = float(np.asarray(_critic(params, jnp.asarray(phi_end)[None]))[0])
 
-        adv, ret = gae(rew_arr, val_arr, term_arr, truncated_last, args.gamma, args.lam)
+        adv, ret = gae(rew_arr, val_arr, done_arr, abs_arr, v_trunc_arr, v_final,
+                       args.gamma, args.lam)
         norm.update(np.asarray(buf["phi_raw"], np.float64))
 
         batch = (jnp.asarray(phi_arr), jnp.asarray(delta_arr), jnp.asarray(logp_arr),
@@ -233,18 +224,25 @@ def main() -> int:
                  jnp.asarray(val_arr))
         n = len(phi_arr)
         metrics = {}
-        for _ in range(args.epochs):
-            perm = np.random.default_rng(args.seed + update).permutation(n)
+        stop = False
+        for ep in range(args.epochs):
+            perm = np.random.default_rng([args.seed, update, ep]).permutation(n)
             for i in range(0, n, args.minibatch):
                 sel = jnp.asarray(perm[i:i + args.minibatch])
                 params, opt_state, metrics = _step(
                     params, opt_state, tuple(b[sel] for b in batch))
+                if float(metrics["approx_kl"]) > args.kl_stop:
+                    stop = True
+                    break
+            if stop:
+                break
 
         row = {
             "update": update,
             "alpha": alpha,
             "ep_return": round(episode_return, 3),
-            "terminated": int(term_arr.sum()),
+            "terminated": int((done_arr & abs_arr).sum()),
+            "truncated": int((done_arr & ~abs_arr).sum()),
             "loss": round(float(metrics["loss"]), 4),
             "pg_loss": round(float(metrics["pg_loss"]), 4),
             "vf_loss": round(float(metrics["vf_loss"]), 4),
@@ -263,10 +261,9 @@ def main() -> int:
 
         if args.save_every and update - last_ckpt >= args.save_every:
             last_ckpt = update
-            np.savez(out_dir / f"residual_head_u{update}.npz",
-                     **{k: np.asarray(v) for k, v in params.items()})
+            save_head(out_dir / f"residual_head_u{update}.npz", params, norm, args.beta_res)
 
-    np.savez(out_dir / "residual_head.npz", **{k: np.asarray(v) for k, v in params.items()})
+    save_head(out_dir / "residual_head.npz", params, norm, args.beta_res)
     with open(out_dir / "train_curve.csv", "w", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
         writer.writeheader()

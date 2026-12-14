@@ -241,6 +241,7 @@ def rollout(
     f0_right_upper: float = 1.0,
     f0_right_lower: float = 1.0,
     noise_scale: float = 1.0,
+    residual_head: str | None = None,
 ) -> dict:
     deterministic = mode == "deterministic"
     t_build = time.time()
@@ -272,6 +273,22 @@ def rollout(
         f0_info.update(scale_muscle_groups(model, **{k: v for k, v in region_scales.items() if v != 1.0}))
     data = env_data(env)
     policy_fn = make_policy_fn(bundle.agent_conf, deterministic, noise_scale)
+
+    # Optional phase-C2 residual head: u = clip(u_base + clip(mu(phi), +-beta), -1, 1)
+    res = None
+    if residual_head:
+        from residual_policy import (BETA_RES, apply_residual, feature_indices, features,
+                                     load_head, normalise, residual_mean)
+        _p, _n, _beta = load_head(residual_head)
+        res = {
+            "params": {k: jnp.asarray(v) for k, v in _p.items()},
+            "norm": _n,
+            "beta": _beta,
+            "idx": feature_indices(model),
+            "mean": jax.jit(lambda p, phi, b: residual_mean(p, phi, b)),
+            "apply": jax.jit(lambda u, d, b: apply_residual(u, d, b)),
+            "n": 0, "rms_sum": 0.0, "sat": 0, "absmax": 0.0,
+        }
     probe = TerminationProbe(env)
     geom_sets = foot_geom_sets(model)
     if not geom_sets["left"] or not geom_sets["right"]:
@@ -386,12 +403,26 @@ def rollout(
         renderer = None
         cam = None
 
+    cur_ref_qpos = np.array(ref_qpos0, copy=True)
     timeout_steps = int(round(seconds / float(env.dt))) + 1
     t0 = time.time()
     while n_steps <= timeout_steps:
         rng, _rng = jax.random.split(rng)
         action, train_state = policy_fn(train_state, obs, _rng)
         action = jnp.atleast_2d(action)
+        if res is not None:
+            phi = features(model, data, res["idx"],
+                      ref_knee_r=float(cur_ref_qpos[res["idx"]["knee_r"]]),
+                      ref_knee_l=float(cur_ref_qpos[res["idx"]["knee_l"]]),
+                      alpha_f0=f0_left_lower)
+            if res["norm"]:
+                phi = normalise(phi, res["norm"]["norm_mean"], res["norm"]["norm_var"])
+            mu_res = np.asarray(res["mean"](res["params"], jnp.asarray(phi)[None], res["beta"]))[0]
+            res["n"] += 1
+            res["rms_sum"] += float(np.sqrt(np.mean(mu_res ** 2)))
+            res["sat"] += int(np.mean(np.abs(mu_res) > 0.99 * res["beta"]) > 0.0)
+            res["absmax"] = max(res["absmax"], float(np.max(np.abs(mu_res))))
+            action = res["apply"](action[0], jnp.asarray(mu_res), res["beta"])[None]
         obs, reward, absorbing, done, info = env.step(action)
         n_steps += 1
 
@@ -421,6 +452,7 @@ def rollout(
         height_min = min(height_min, float(root_pos[2]))
 
         ref, ref_step, ref_traj = reference_frame(env)
+        cur_ref_qpos = np.array(ref.qpos, copy=True)
         ref_phase = ref_step / max(traj_len - 1, 1)
         rt = ref.site_xpos[ref_torso_idx] - ref.site_xpos[ref_pelvis_idx]
         rtn = float(np.linalg.norm(rt))
@@ -797,6 +829,12 @@ def rollout(
         "build_time_s": t0 - t_build,
         "max_rss_mb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0,
     }
+    if res is not None and res["n"] > 0:
+        result["residual_head"] = str(residual_head)
+        result["residual_beta"] = float(res["beta"])
+        result["residual_rms_mean"] = res["rms_sum"] / res["n"]
+        result["residual_saturation_fraction"] = res["sat"] / res["n"]
+        result["residual_absmax"] = res["absmax"]
 
     # ------------------------------------------------------------------
     # persist
@@ -942,6 +980,11 @@ def main() -> int:
         default=None,
         help="Override env horizon (control steps). Default uses the checkpoint value (1000 = 10 s).",
     )
+    ap.add_argument(
+        "--residual_head",
+        default=None,
+        help="Optional phase-C2 residual head (.npz); u = clip(u_base + clip(mu(phi), +-beta), -1, 1)",
+    )
     args = ap.parse_args()
 
     # Unified 10s/20s protocol: a named protocol fixes both the success window
@@ -984,6 +1027,7 @@ def main() -> int:
             f0_right_upper=args.f0_right_upper,
             f0_right_lower=args.f0_right_lower,
             noise_scale=args.noise_scale,
+            residual_head=args.residual_head,
         )
         results.append(r)
         print(

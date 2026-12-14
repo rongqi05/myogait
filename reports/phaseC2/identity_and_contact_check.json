@@ -1,6 +1,6 @@
 {
-  "step1_gate": "Phase C2 Step 1 (4 bug fixes)",
-  "git_head": "048cfda",
+  "step1_gate": "Phase C2 Step 1 (4 bug fixes) + audit fixes, re-run after the 5 audit changes",
+  "git_head_before_commit": "dd9326f",
   "gate1_identity_bit_exact": {
     "mode": "deterministic (base noise scale 0)",
     "steps": 120,
@@ -43,8 +43,8 @@
     "airborne_fraction": 0.0,
     "dominant_foot_alternations": 43,
     "d_y_m": {
-      "min": -0.2963040769100189,
-      "max": 0.36904630064964294
+      "min": -0.2589840888977051,
+      "max": 0.38640081882476807
     },
     "v_y_m_s": {
       "min": -0.9346508383750916,
@@ -67,30 +67,6 @@
     "std_max": 0.040011998265981674,
     "std_in_bounds": true,
     "pass": true
-  },
-  "smoke_trainer": {
-    "updates": 2,
-    "n_steps": 64,
-    "base_noise_scale": 0.0,
-    "f0_set": [
-      1.0
-    ],
-    "delta_rms": 0.0403,
-    "delta_clip_frac": 0.013,
-    "std_mean": 0.04,
-    "approx_kl": 0.01463,
-    "explained_var": 0.0004,
-    "wall_s": 3.5,
-    "note": "2-update CPU smoke of scripts/train_residual_ppo.py with the new API"
-  },
-  "smoke_eval": {
-    "seeds": [
-      0
-    ],
-    "seconds": 1.0,
-    "base_noise_scale": 0.0,
-    "base": "1/1",
-    "residual": "1/1"
   },
   "all_pass": true
 }

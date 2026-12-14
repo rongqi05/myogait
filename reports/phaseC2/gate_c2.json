@@ -1,0 +1,19 @@
+{
+  "gate": "Phase C2 (Step 3) \u2014 32 unseen seeds 100..131 (8 s / 800 steps) + CMU alpha=0.70 (seeds 0..19, 10 s)",
+  "residual_checkpoint": "runs/residual_c2_mjx/run_b1/residual_head.npz (u300)",
+  "criteria": {
+    "1a_knee80_beta1_at_least_16_of_32": 7,
+    "1b_knee80_beta0_at_least_12_of_32": 0,
+    "1c_tvc33_at_least_75pct": 1.0,
+    "2_cmu_alpha070_at_least_10_of_20": 4
+  },
+  "baselines": {
+    "knee80_frozen_beta1": 7,
+    "knee80_frozen_beta0": 0,
+    "tvc33_frozen_beta1": 32,
+    "tvc39_frozen_beta1": 6,
+    "cmu_alpha070_frozen": 4
+  },
+  "verdict": "FAIL",
+  "verdict_reason": "knee80 beta=1: 7/32 (21.9 %, Wilson [11.0, 38.8]) vs required >=16/32; knee80 beta=0: 0/32 vs required >=12/32; CMU alpha=0.70: 4/20 vs required >=10/20. TVC33 held at 32/32 (no forgetting)."
+}

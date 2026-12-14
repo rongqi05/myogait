@@ -1,0 +1,40 @@
+{
+  "args": {
+    "motions": [
+      "Stroke50/TVC03/BWA6_knee80",
+      "Stroke50/TVC33/BWA04"
+    ],
+    "checkpoint": "artifacts/checkpoints/checkpoint_12500",
+    "num_envs": 24,
+    "rollout_len": 64,
+    "updates": 300,
+    "epochs": 2,
+    "minibatches": 8,
+    "lr": 0.0001,
+    "anneal_lr": true,
+    "gamma": 0.99,
+    "lam": 0.95,
+    "clip_eps": 0.2,
+    "kl_stop": 0.03,
+    "vf_coef": 0.5,
+    "ent_coef": 0.0,
+    "beta_res": 0.1,
+    "f0_set": [
+      1.0,
+      0.85,
+      0.7
+    ],
+    "base_noise_scale": 1.0,
+    "res_penalty": 0.005,
+    "res_smooth": 0.002,
+    "horizon": 1000,
+    "seed": 0,
+    "save_every": 50,
+    "out_dir": "runs/residual_c2_mjx/run_b1"
+  },
+  "wall_s": 1271.0,
+  "peak_vram_mib": 7024,
+  "curve_rows": 300,
+  "final_w3_rms": 0.004225667100399733,
+  "final_w3_absmax": 0.02068762294948101
+}

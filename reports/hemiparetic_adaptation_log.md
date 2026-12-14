@@ -1260,3 +1260,90 @@ SMPL-H 拟合，本轮无法在预算内完成）：
 
 **结论**：Step 1 的 4 项修复与 3 个 Gate 全部通过；Step 2（MJX 迁移）与 Step 3（32 种子 + Gate C2）
 尚未开始。
+
+## Phase C2 · Step 1 补修（5 项审计隐患）+ Step 2（MJX 并行训练）+ Step 3（32 未见种子 + Gate C2）
+
+### S1'. Step 1 之后的 5 项审计补修（全部在 `scripts/`，不动上游）
+
+| # | 隐患 | 修复 |
+|---|---|---|
+| 1 | `absorbing` 与 `done` 混用 | `gae()` / `_gae()` 改为四参签名 `(rew, val, done, absorbing, v_trunc, v_final)`：`done & absorbing` → bootstrap 0；`done & ~absorbing`（clip_end/截断）→ 用**终止状态**的 `V(s_{t+1})` bootstrap；`done` 才断开递推。CPU 训练器在 reset 前取 `raw_features()` 求 `v_trunc`；MJX 训练器改用 `env.step_with_transition(...)` 取 auto-reset 之前的 `transition_state` |
+| 2 | `RunningNorm` 未加固 | 新增 `BOUNDED_DIMS=(14,15,18)`（`w_L,w_R,α` 原样通过）、`NORM_STD_FLOOR=1e-2`（`var` 下限 `1e-4`）、输出 `clip(±10)`；`normalise()` 在 numpy/JAX 两条路径完全一致；`save_head/load_head` 统一写/读 `norm_mean/norm_var/norm_count/beta_res` |
+| 3 | 正则罚 `delta` 会压死探索 | `res_penalty` / `res_smooth` 改为罚确定性均值 `mu` 与 `mu - prev_mu`（CPU 与 MJX 一致），`std` 保持自由 |
+| 4 | 354 维 PPO 无 KL 早停 | `--kl_stop 0.03`：任一 minibatch 的 `approx_kl > 0.03` 立即结束本 update 的 epoch；`perm` 种子改为 `[seed, update, epoch]` |
+| 5 | `com_body` 硬编码 1 / `eval_residual` 缺指标 | `com_body` 改为按 `"pelvis"` 体名查询（numpy + JAX 两处，找不到抛错）；`eval_residual.py` 重写为 `eval_walk.rollout` 的薄驱动（与所有基线同一条代码路径），输出 `v/v_ref`、侧偏、右膝 ROM/伸展延迟、`||Δa||_rms`、饱和率，`--f0_left_lower` 同步传 `scale_muscle_groups` 与 `alpha_f0` |
+
+**Step 1 三个 Gate 复跑（修完 5 项后）全绿**（`reports/phaseC2/identity_and_contact_check.json`）：
+恒等 Gate `max|Δqpos|=|Δqvel|=|Δctrl|=|Δact|=|Δresidual| = 0.0`（120 步确定性，随机模式下 residual 最大 0.168）；
+触地特征 `w_L` 均值 0.614 / `w_R` 0.386、43 次主导足交替、悬空 0.0；
+`ppo_step` 首轮 `ratio = 1.0000`、actor/critic 均反传、`std ∈ [0.01, 0.15]`、无 NaN。
+
+### S2. Step 2：MJX（GPU, warp）并行残差训练
+
+**新增模块**（均在主仓 `scripts/`，上游 `external/MuscleMimic` 未再改动）：
+- `scripts/mjx_env.py`：`build_mjx_env()`（`MjxMyoFullBody` + `mujoco_warp`，`VecEnv→LogWrapper→AutoResetWrapper`，多轨迹、`left_lower` F0 桶按 `actuator_gainprm[:, 2]` 缩放写入 `env.sys`）；纯 JAX 19 维特征 `make_features_jax()`（与 CPU `residual_policy.features` 同定义）。
+- `scripts/train_residual_mjx.py`：3 个 α 桶（1.0 / 0.85 / 0.70）× 每桶 8 env（共 24）`jax.vmap` + `lax.scan` 64 步；冻结基座策略（`checkpoint_12500`，`run_stats` 视为静态，count=2.048e9 更新量 ~1e-9）；残差 MLP+Critic 独立 Adam；`--anneal_lr` 的调度按 **gradient step** 计（修了一处把 PPO update 数当步数、导致 lr 在 ~19 updates 内退到 1e-5 的错误）。
+- `scripts/check_mjx_features.py`：Step 2 前置门（特征一致性 + α 力学校验）。
+- `scripts/summarize_c2.py` / `scripts/diagnose_c2_failure.py` / `scripts/run_c2_eval.sh`。
+
+**前置门（`reports/phaseC2/mjx_feature_and_f0_check.json`，全 PASS）**：
+- 特征一致性（同一状态）：17 个运动学维 `max|Δ| = 8.9e-8`（float32 级）；`w_L/w_R` 两维 `1.7e-4`
+  （float32 vs float64 接触力，~0.5 N / 880 N）；单步 `mj_step` vs `mjx.step` `max|Δ| = 1.8e-4`。
+  另发现并记录：`mj_step` 后 `sensordata` 与 `qpos` 相差 1 个子步，两引擎约定一致。
+- α=0.70 静态力学校验（MJX 内，2 姿态 × 3 激活度）：`left_lower` 主动力比 **0.700000**（min=max），
+  其它肌肉最大相对偏差 `1.1e-6`（float32，容差 1e-5）、被动力位移 0；`build_mjx_env(f0_left_lower=0.7)`
+  实际返回的 `sys.actuator_gainprm[:, 2]` 比值 0.69999993–0.70000005 → 管线无坑。
+
+**20-update 烟雾（`runs/residual_c2_mjx/smoke_fixed`）**：`approx_kl` 0.010–0.015、`explained_var` −0.19→0.002、
+`reward_mean` 0.76–0.84、`delta_rms` 0.040（≈ `STD_INIT`）、`delta_clip_frac` 0.0125、峰值显存 **6876 MiB**。通过。
+
+**正式训练**（`runs/residual_c2_mjx/run_b1`，`--updates 300 --lr 1e-4 --anneal_lr --base_noise_scale 1.0
+--num_envs 24 --rollout_len 64 --save_every 50`）：1271 s（~4.2 s/update），**峰值显存 7024 MiB**（6.86 GiB < 7.5 GiB），
+`approx_kl` 0.0002–0.045（首 3 个 update 后稳定 < 0.03 并被 `kl_stop` 限制），`explained_var` 0.001 → **0.93**，
+`reward_mean` 0.70–0.90（三桶 a1/a0.85/a0.7 无系统差异），回合终止率 0.000–0.004。
+**但 `delta_rms` 全程 = 0.0400**（= 探索 `std`），`||mu||` 几乎不动；训练结束 `w3` rms **0.00423**（absmax 0.021）→
+残差均值 `||μ||_rms ≈ 0.005`（控制量程的 0.5%、自身 β=0.10 上限的 5%）。
+
+### S3. Step 3：32 个未见种子（`seeds 100..131`，8 s / 800 步）与 CMU α=0.70
+
+评估矩阵 `reports/phaseC2/eval_32seeds_summary.json`（逐种子 `eval_32seeds_perseed.csv`）：
+
+| 条件 | 完成/总数 | 完成率 | Wilson 95 % | 中位时长 | 平均前进 | 平均侧偏 | 右膝 ROM | 残差 rms |
+|---|---|---|---|---|---|---|---|---|
+| `knee80` β=1 冻结 | 7/32 | 21.9 % | [11.0, 38.8] | 2.23 s | 1.365 m | 1.068 m | 21.11° | — |
+| `knee80` β=1 残差 u300 | **7/32** | **21.9 %** | [11.0, 38.8] | 2.20 s | 1.378 m | 1.067 m | 20.49° | 0.0055 |
+| `knee80` β=0 残差 u300 | **0/32** | 0 % | [0, 10.7] | 1.68 s | 1.221 m | 0.870 m | — | 0.0053 |
+| `TVC33` β=1 冻结 | 32/32 | 100 % | [89.3, 100] | 8.00 s | 2.429 m | 0.753 m | 23.52° | — |
+| `TVC33` β=1 残差 | 32/32 | 100 % | [89.3, 100] | 8.00 s | 2.258 m | 0.529 m | 23.39° | 0.0039 |
+| `TVC33` β=0 残差 | 0/32 | 0 % | [0, 10.7] | 5.67 s | 2.80 m | 2.684 m | 32.55° | 0.0051 |
+| `TVC39`（留出）β=1 冻结 | 6/32 | 18.8 % | [8.9, 35.3] | 2.18 s | −0.756 m | 0.972 m | 19.12° | — |
+| `TVC39` β=1 残差 | 7/32 | 21.9 % | [11.0, 38.8] | 2.10 s | −0.766 m | 0.985 m | 20.19° | 0.0058 |
+| CMU α=0.70 冻结（0..19，10 s） | 4/20 | 20.0 % | [8.1, 41.6] | 4.10 s | 0.074 m | 0.917 m | 24.36° | — |
+| CMU α=0.70 残差 | **4/20** | 20.0 % | [8.1, 41.6] | 3.79 s | 0.074 m | 0.891 m | 24.46° | 0.0052 |
+
+`reports/phaseC2/failure_diagnostics.json`：跌倒中位时刻（knee80）2.06 s vs 冻结 2.05 s；第一左支撑期横向根速度
+`v_y = −0.451` vs 冻结 `−0.447 m/s`；`w_L` 均值 0.647 vs 0.649（p10 0.004 / p90 1.000）——**残差臂与冻结臂在所有诊断量上无法区分**。
+CMU α=0.70 的 `v_y = −0.328`、`w_L` 均值 0.475，同样与冻结一致。
+
+### Gate C2 判定：**未通过（FAIL）**
+
+| 判据 | 要求 | 实测 |
+|---|---|---|
+| `knee80` β_base=1 | ≥ 16/32（50 %） | **7/32（21.9 %）** |
+| `knee80` β_base=0 | ≥ 12/32（37.5 %） | **0/32** |
+| `TVC33` 不遗忘 | ≥ 75 % | 32/32（100 %）✓（唯一达标） |
+| CMU α=0.70 | ≥ 10/20 | **4/20** |
+
+**失败机制（证据链，不是猜测）**：
+1. 残差策略**从未真正动起来**：`||μ||_rms` 全程 ≈ 0.005（`w3` rms 0.0042），而 β_res 上限 0.10；
+   PPO 机制本身是健康的（`approx_kl` 合规、`explained_var` 升到 0.93、`std` 稳定在 0.04、无 NaN/OOM）。
+2. 结构性原因：冻结基座策略的**动作分布饱和**——实测 `|a_mean|` 均值 **1.84**、`std` 均值 **1.23**，而动作在
+   `[-1,1]` 被截断，评估中 **70 % 的控制量停在 ±1**。加性残差 `clip(u_base + clip(δ,±0.1))` 对这部分维度是**恒等映射**；
+   354 维梯度里只有少数未饱和维有信息，信噪比过低 → Adam 在 4800 个 minibatch 步（300 update × 2 epoch × 8）后只把
+   `w3` 推到 0.004。
+3. 因此 β_base=0 时残差仍是 1.68 s 的确定性必倒单轨（与 Phase A2 的冻结 β=0 完全一致），β_base=1 时与冻结基线逐指标持平。
+
+**止损**：按任务书规定“若均未达标，不要继续堆训练步数，也不要直接进入 Phase C3”——本轮在此停止，
+不启动 Phase C3（拐杖）扫描。下一步若要多给方法一次机会，必须先解决“残差对饱和动作无效”这个结构性因子
+（单因子候选：把 `β_res` 提到 0.15 并改用**乘性门控**或对未饱和维单独放权；或把残差移到 `μ_base` 未截断前的空间），
+而不是继续加 update 数。
