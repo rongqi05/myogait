@@ -1,0 +1,56 @@
+{
+  "gate": "Phase C2 Residual v2 \u2014 100-update fast screen (go/no-go only)",
+  "config": {
+    "num_envs": 24,
+    "rollout_len": 64,
+    "updates": 100,
+    "base_noise_scale": 0.0,
+    "beta_res": 0.5,
+    "std_init": 0.15,
+    "lr": 0.0003,
+    "anneal_lr": true,
+    "kl_stop": 0.05,
+    "res_penalty": 0.001,
+    "res_smooth": 0.001,
+    "n_active_actuators": 80
+  },
+  "training": {
+    "wall_s": 465.7,
+    "peak_vram_mib": 6960,
+    "mu_rms": {
+      "u1": 0.0,
+      "u25": 0.0136,
+      "u50": 0.0179,
+      "u75": 0.0203,
+      "u100": 0.0213
+    },
+    "w3_rms_u100": 0.00727,
+    "explained_var_u100": 0.7946,
+    "approx_kl_range": [
+      0.0001,
+      0.052
+    ]
+  },
+  "green_light_criteria": {
+    "1_mu_rms_ge_0.03_and_knee80_b0_median_ge_3.5s": {
+      "mu_rms": 0.0213,
+      "knee80_b0_median_s": 1.7,
+      "met": false
+    },
+    "2_knee80_b1_ge_4_of_8": {
+      "completed": 1,
+      "frozen_same_seeds": 1,
+      "met": false
+    },
+    "3_cmu_a070_ge_4_of_8": {
+      "completed": 3,
+      "frozen_same_seeds": 2,
+      "met": false
+    }
+  },
+  "verdict": "RED \u2014 stop-loss; do NOT expand to 300 updates",
+  "notes": [
+    "residual v2 does start moving (||mu||_rms 0 -> 0.021, w3 rms 0.0073 vs 0.0042 after 300 updates in v1) \u2014 the structural fixes removed the dead zone.",
+    "but 100 updates is far from enough: knee80 beta=0 still falls at 1.70 s (base 1.68 s), beta=1 stays at the frozen rate (1/8 vs 1/8), CMU alpha=0.70 3/8 vs frozen 2/8 (not significant)."
+  ]
+}

@@ -21,6 +21,10 @@ import optax
 
 from residual_policy import (BETA_RES, FEATURE_DIM, STD_MAX, STD_MIN, gaussian_logp,
                              init_params, residual_mean, residual_std)
+
+# the residual v2 acts on the 80 lower-limb muscles (40 left + 40 right), so the
+# unit test uses that output width
+OUT_DIM = 80
 from residual_ppo import ppo_loss, ppo_update
 
 N = 64
@@ -29,7 +33,7 @@ N = 64
 def main() -> int:
     key = jax.random.key(0)
     k1, k2, k3 = jax.random.split(key, 3)
-    params = init_params(key)
+    params = init_params(key, out_dim=OUT_DIM)
     phi = jax.random.normal(k1, (N, FEATURE_DIM))
     mu = residual_mean(params, phi)
     std = residual_std(params)

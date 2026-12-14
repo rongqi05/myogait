@@ -335,3 +335,27 @@ Gate 汇总：`reports/phaseC2/identity_and_contact_check.json`（三项全 PASS
 **根因**：动作饱和。冻结策略 `|a_mean|` 均值 1.84 / std 1.23，控制被截断到 ±1，评估中 70 % 维度停在 ±1；
 加性残差 `clip(u_base + clip(δ,±0.1))` 对这些维度恒等，354 维梯度被大量无效维稀释，`w3` 300 updates 只到 0.004。
 **止损**：按任务书不继续堆步数、不进入 Phase C3（拐杖）；下一步必须换结构（乘性门控 / 未截断前的 μ 空间 / β_res 0.15）。
+
+### 9.7 Phase C2 Residual v2（10 分钟快测）→ 红灯止损
+
+三项结构修改（`scripts/` 内）：① 残差只作用于**双下肢 80 个肌肉**（`active_actuators`，其余 274 维严格 0，随
+checkpoint 存 `active_actuators`）；② `apply_residual` 改为**先 clip 基座再加残差**
+（`clip(clip(u,±1)+clip(δ,±β),±1)`），`β_res=0.50`、`std_init=0.15`、`STD ∈ [0.02,0.35]`；
+③ Step 1 两 Gate 复跑全绿（恒等 `max|Δ|=0.0`/120 步、`ppo_step` ratio 1.0000）。
+
+100-update MJX 快测（`base_noise_scale=0.0`、lr 3e-4 退火、kl_stop 0.05）：**465.7 s**、**峰值显存 6960 MiB**、
+`explained_var→0.795`、`delta_clip_frac 0.1 %`；**`||μ||_rms` 0 → 0.0213**（v1 跑 300 updates 才让 `w3` 到 0.0042，
+v2 的 `w3` rms 0.0072）→ 死区确实解开。
+
+快检（8 未见种子，仅放行判断）：
+
+| 条件 | 冻结（同种子） | Residual v2 | 绿灯线 |
+|---|---|---|---|
+| `knee80` β=0 (100–107) | 0/8，1.68 s | **0/8，1.70 s** | 中位 ≥3.5 s ✗ |
+| `knee80` β=1 (100–107) | 1/8，2.12 s | **1/8** | ≥4/8 ✗ |
+| CMU α=0.70 (0–7) | 2/8，3.94 s | **3/8** | ≥4/8 ✗ |
+| `||μ||_rms` | — | 0.0213 | ≥0.03 ✗ |
+
+**判定：红灯 → 立即止损**，不扩 300 updates，不启动 32 种子全量评估；按计划转 **Phase C3（拐杖机器人）**。
+诊断见 `reports/phaseC2_v2/`（`verdict_quick.json`、`quick_eval_summary.json`、`diagnostics_*.json`、
+`train_curve_fast100.csv`、`gate_*.json`）。

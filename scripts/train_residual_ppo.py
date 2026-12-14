@@ -40,9 +40,10 @@ import optax
 
 from _env_builder import build_eval_bundle, env_data, env_model, scale_muscle_groups
 from eval_walk import make_policy_fn
-from residual_policy import (BETA_RES, FEATURE_DIM, RunningNorm, apply_residual,
-                             critic_value, feature_indices, features, gaussian_logp,
-                             init_params, residual_mean, residual_std, save_head)
+from residual_policy import (BETA_RES, FEATURE_DIM, STD_MAX, STD_MIN, RunningNorm,
+                             active_actuators, apply_residual, critic_value, feature_indices,
+                             features, gaussian_logp, init_params, residual_mean, residual_std,
+                             save_head, scatter_residual)
 from residual_ppo import CLIP_EPS, ppo_update
 
 
@@ -90,6 +91,9 @@ def main() -> int:
     ap.add_argument("--vf_coef", type=float, default=0.5)
     ap.add_argument("--ent_coef", type=float, default=0.0)
     ap.add_argument("--beta_res", type=float, default=BETA_RES)
+    ap.add_argument("--std_init", type=float, default=0.04)
+    ap.add_argument("--std_min", type=float, default=STD_MIN)
+    ap.add_argument("--std_max", type=float, default=STD_MAX)
     ap.add_argument("--f0_set", type=float, nargs="+", default=[1.0, 0.85, 0.70])
     ap.add_argument("--base_noise_scale", type=float, default=0.0,
                     help="noise multiplier of the frozen base policy (0.0 = deterministic base)")
@@ -115,13 +119,17 @@ def main() -> int:
     ts0 = bundle.agent_state.train_state
     orig_f0 = model.actuator_gainprm[:, 2].copy()
 
-    params = init_params(jax.random.key(args.seed))
+    nu = int(model.nu)
+    active_idx = active_actuators(model)
+    print(f"[action] residual acts on {len(active_idx)}/{nu} actuators (both lower limbs)", flush=True)
+    params = init_params(jax.random.key(args.seed), out_dim=int(len(active_idx)),
+                         std_init=args.std_init)
     opt = optax.chain(optax.clip_by_global_norm(0.5), optax.adam(args.lr))
     opt_state = opt.init(params)
     norm = RunningNorm(FEATURE_DIM)
 
     _res_mean = jax.jit(lambda p, phi, b: residual_mean(p, phi, b))
-    _res_std = jax.jit(residual_std)
+    _res_std = jax.jit(lambda p, lo, hi: residual_std(p, lo, hi))
     _critic = jax.jit(critic_value)
     _apply = jax.jit(lambda u, d, b: apply_residual(u, d, b))
 
@@ -130,7 +138,7 @@ def main() -> int:
         # `opt` and the scalar hyper-parameters are closed over, not traced
         return ppo_update(params, opt, opt_state, batch, clip_eps=args.clip_eps,
                           vf_coef=args.vf_coef, ent_coef=args.ent_coef,
-                          beta_res=args.beta_res)
+                          beta_res=args.beta_res, std_lo=args.std_min, std_hi=args.std_max)
 
     def raw_features(alpha):
         ref = env.th.get_current_traj_data(env._additional_carry, np)
@@ -152,8 +160,9 @@ def main() -> int:
         obs = env.reset()
         ts = ts0
 
-        buf = {k: [] for k in ("phi", "delta", "logp", "r", "v", "done", "abs", "v_trunc", "phi_raw")}
-        prev_mu = np.zeros(model.nu, np.float32)
+        buf = {k: [] for k in ("phi", "delta", "logp", "r", "v", "done", "abs", "v_trunc",
+                               "phi_raw", "mu")}
+        prev_mu = np.zeros(len(active_idx), np.float32)
         steps = 0
         episode_return = 0.0
         while steps < args.n_steps:
@@ -165,10 +174,11 @@ def main() -> int:
             phi = norm(phi_raw)
             phi_j = jnp.asarray(phi)[None]
             mu = np.asarray(_res_mean(params, phi_j, args.beta_res))[0]
-            std = np.asarray(_res_std(params))
+            std = np.asarray(_res_std(params, args.std_min, args.std_max))
             delta = mu + std * np.asarray(jax.random.normal(
                 jax.random.fold_in(_rng, steps), shape=mu.shape))
-            a_full = np.asarray(_apply(jnp.asarray(a_base), jnp.asarray(delta), args.beta_res))
+            delta_full = scatter_residual(delta, active_idx, nu)
+            a_full = np.asarray(_apply(jnp.asarray(a_base), jnp.asarray(delta_full), args.beta_res))
 
             logp = float(jnp.asarray(gaussian_logp(jnp.asarray(delta), jnp.asarray(mu),
                                                    jnp.asarray(std))))
@@ -191,14 +201,14 @@ def main() -> int:
 
             buf["phi"].append(phi); buf["phi_raw"].append(phi_raw)
             buf["delta"].append(delta); buf["logp"].append(logp)
-            buf["r"].append(r); buf["v"].append(value)
+            buf["r"].append(r); buf["v"].append(value); buf["mu"].append(mu)
             buf["done"].append(done); buf["abs"].append(absorbing); buf["v_trunc"].append(v_trunc)
             episode_return += r
             steps += 1
             if done:
                 obs = env.reset()
                 ts = ts0
-                prev_mu = np.zeros(model.nu, np.float32)
+                prev_mu = np.zeros(len(active_idx), np.float32)
 
         phi_arr = np.asarray(buf["phi"], np.float32)
         delta_arr = np.asarray(buf["delta"], np.float32)
@@ -251,8 +261,9 @@ def main() -> int:
             "ratio_mean": round(float(metrics["ratio_mean"]), 5),
             "explained_var": round(float(metrics["explained_var"]), 4),
             "delta_rms": round(float(np.sqrt(np.mean(delta_arr ** 2))), 5),
+            "mu_rms": round(float(np.sqrt(np.mean(np.asarray(buf["mu"]) ** 2))), 5),
             "delta_clip_frac": round(float(np.mean(np.abs(delta_arr) > args.beta_res)), 4),
-            "std_mean": round(float(np.mean(np.asarray(_res_std(params)))), 5),
+            "std_mean": round(float(np.mean(np.asarray(_res_std(params, args.std_min, args.std_max)))), 5),
             "wall_s": round(time.time() - t0, 1),
         }
         rows.append(row)
@@ -261,9 +272,9 @@ def main() -> int:
 
         if args.save_every and update - last_ckpt >= args.save_every:
             last_ckpt = update
-            save_head(out_dir / f"residual_head_u{update}.npz", params, norm, args.beta_res)
+            save_head(out_dir / f"residual_head_u{update}.npz", params, norm, args.beta_res, active_idx)
 
-    save_head(out_dir / "residual_head.npz", params, norm, args.beta_res)
+    save_head(out_dir / "residual_head.npz", params, norm, args.beta_res, active_idx)
     with open(out_dir / "train_curve.csv", "w", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
         writer.writeheader()

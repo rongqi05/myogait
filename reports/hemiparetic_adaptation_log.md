@@ -1361,3 +1361,56 @@ knee80 0.2621、TVC33 0.214、TVC39 0.214、CMU 0.4648 m/s）**
 
 注意：`avg_forward_speed` 按初始航向投影、且把 1.7–2.2 s 就跌倒的回合也算进去，短回合的数值由起步前倾主导，
 不能当作稳定步速读；它在这里只用来确认残差臂与冻结臂逐项一致（且留出患者 TVC39、CMU α=0.70 是**倒退**的）。
+
+## Phase C2 Residual v2：3 项结构修改 + 100-update 破局快测（10 分钟档）→ 红灯止损
+
+基线 commit `0984628`。针对上一轮 C2 的三个结构性死结（基座噪声方差是残差的 945 倍、`|a_mean|=1.84`
+在未截断前加 ±0.10 全是死区、354 维里 260+ 维上半身肌肉稀释梯度），本轮只做一次 100-update 快测。
+
+### V2.1 三项结构修改（全部在 `scripts/`，上游未改）
+
+1. **动作空间缩到双下肢**：`residual_policy.active_actuators(model)` 用 `_env_builder.muscle_groups`
+   的 `left_lower + right_lower`（**80 个**，索引 274–353，按模型实际索引排序去重）；Actor 输出 80 维，
+   其余 274 个动作维残差**严格为 0**（`scatter_residual` 散射回 354 维）；`save_head/load_head`
+   同步保存/读取 `active_actuators`（旧 354 维 checkpoint 无此键时默认 `arange(w3.shape[1])`）。
+2. **先截断基座再加残差 + 放大残差权限**：
+   `apply_residual(u, δ) = clip( clip(u, -1, 1) + clip(δ, ±β_res), -1, 1 )`；
+   `STD_MIN/STD_MAX` 放宽为 `[0.02, 0.35]`，新增 CLI `--beta_res 0.50`、`--std_init 0.15`、
+   `--std_min/--std_max`；`residual_std(params, lo, hi)` 与 `ppo_loss(..., std_lo, std_hi)` 同步透传。
+3. **前置门复跑（全绿，`reports/phaseC2_v2/gate_*.json`）**：
+   恒等 Gate `max|Δqpos|=|Δqvel|=|Δctrl|=|Δact|=|Δresidual| = 0.0`（120 步确定性，`n_active=80`，
+   `u_clamped+0` 与基座逐位一致，随机模式 residual 最大 0.147）；`ppo_step` 首轮 `ratio = 1.0000`、
+   actor/critic 均反传、`std∈[0.02,0.35]`、无 NaN。
+
+### V2.2 100-update MJX 快测（`runs/residual_c2_v2/fast100`）
+
+`--num_envs 24 --rollout_len 64 --updates 100 --base_noise_scale 0.0 --beta_res 0.50 --std_init 0.15
+--lr 3e-4 --anneal_lr --kl_stop 0.05 --res_penalty 0.001 --res_smooth 0.001 --save_every 50`
+
+- **465.7 s（4.7 s/update）**，**峰值显存 6960 MiB**（6.79 GiB < 7.5 GiB），`approx_kl` 0.0001–0.052，
+  `explained_var` 0.008 → **0.795**，`delta_rms 0.150`（= `std_init`）、`delta_clip_frac 0.1 %`。
+- **残差确实开始动了**：`||μ||_rms` 0 → 0.0095(u10) → 0.0179(u50) → 0.0203(u75) → **0.0213(u100)**，
+  `w3` rms 0.0072（v1 跑 300 updates 才 0.0042）——三项结构修改确实解开了死区。
+
+### V2.3 快检（8 个未见种子，仅用于放行判断；`reports/phaseC2_v2/quick_eval_summary.json`）
+
+| 条件 | 同一批种子的冻结基线 | Residual v2 u100 | 绿灯线 |
+|---|---|---|---|
+| `knee80` β=0，seeds 100–107 | 0/8，中位 1.68 s | **0/8，中位 1.70 s** | 中位 ≥3.5 s 或 ≥2/8 ✗ |
+| `knee80` β=1，seeds 100–107 | 1/8，中位 2.12 s | **1/8**，中位 2.15 s | ≥4/8 ✗ |
+| CMU α=0.70 β=1，seeds 0–7 | 2/8，中位 3.94 s | **3/8**（37.5 %），中位 3.87 s | ≥4/8 ✗ |
+| `||μ||_rms` | — | 0.0213（评估时 0.020–0.024） | ≥0.03 ✗ |
+
+诊断（`diagnose_c2_failure.py`，同 8 种子）：knee80 β=1 残差臂跌倒中位 2.13 s vs 冻结 2.03 s；
+第一左支撑期横向根速度 −0.381 vs −0.380 m/s；`w_L` 均值 0.639 vs 0.645；β=0 时 `v_y = −0.726 m/s`（比冻结 1.68 s 单轨更差）。
+CMU α=0.70：`v_y = −0.318` vs −0.323，`w_L` 均值 0.451 vs 0.471。**下肢残差饱和率 0.0**（`|μ|` 远未触及 β_res=0.5）。
+
+### Gate C2-v2 判定：**红灯 → 立即止损**
+
+三条绿灯判据**均未满足**（`||μ||_rms` 0.021 < 0.03；knee80 β=0 仍卡在 1.70 s；knee80 β=1 1/8；CMU 3/8 < 4/8）。
+按任务书**不扩 300 updates**，准备转 **Phase C3（拐杖机器人）**。
+
+**诚实的读法**：v2 修好了"残差动不了"的机械问题（μ 增长率比 v1 快 ~5–8 倍），
+但 100 updates × 1536 transitions = 15 万样本仍远不足以让 80 维残差学到能救 1.7 s 跌倒也救不了 1/8 的
+knee80 失败；CMU α=0.70 的 2/8 → 3/8 只是 +1 个种子（Wilson 区间大幅重叠），不能算提升。
+若将来再回到残差 RL，必须先解决"样本效率"，而不是再调 β_res 或步数。

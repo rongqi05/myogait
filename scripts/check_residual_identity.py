@@ -25,8 +25,9 @@ import numpy as np
 
 from _env_builder import build_eval_bundle, env_data, env_model
 from eval_walk import make_policy_fn
-from residual_policy import (BETA_RES, apply_residual, feature_indices,
-                             features, init_params, residual_mean, residual_std)
+from residual_policy import (BETA_RES, active_actuators, apply_residual, feature_indices,
+                             features, init_params, residual_mean, residual_std,
+                             scatter_residual)
 
 CHECKPOINT = "artifacts/checkpoints/checkpoint_12500"
 MOTION = "Stroke50/TVC03/BWA6_knee80"
@@ -40,7 +41,9 @@ def run(use_residual: bool, seed: int = 0, deterministic: bool = True):
     idx = feature_indices(model)
     ts = bundle.agent_state.train_state
     policy = make_policy_fn(bundle.agent_conf, deterministic=deterministic)
-    params = init_params(jax.random.key(0))
+    active = active_actuators(model)
+    nu = int(model.nu)
+    params = init_params(jax.random.key(0), out_dim=int(len(active)))
     rng = jax.random.key(seed)
     obs = env.reset()
     rec = {k: [] for k in ("qpos", "qvel", "ctrl", "act", "res")}
@@ -59,7 +62,8 @@ def run(use_residual: bool, seed: int = 0, deterministic: bool = True):
             else:
                 std = np.asarray(residual_std(params))
                 delta = mu + std * np.asarray(jax.random.normal(_rng, mu.shape, dtype=mu.dtype))
-            a = np.asarray(apply_residual(jnp.asarray(a), jnp.asarray(delta)))
+            delta_full = scatter_residual(delta, active, nu)
+            a = np.asarray(apply_residual(jnp.asarray(a), jnp.asarray(delta_full)))
             rec["res"].append(float(np.abs(delta).max()))
         obs, _r, _ab, done, _info = env.step(np.atleast_2d(a))
         rec["qpos"].append(np.array(data.qpos, copy=True))
@@ -68,7 +72,9 @@ def run(use_residual: bool, seed: int = 0, deterministic: bool = True):
         rec["act"].append(np.array(data.act, copy=True))
         if bool(np.asarray(done).reshape(-1)[0]):
             break
-    return {k: np.asarray(v) for k, v in rec.items()}
+    rec = {k: np.asarray(v) for k, v in rec.items()}
+    rec["active"] = active
+    return rec
 
 
 def main() -> int:
@@ -84,6 +90,8 @@ def main() -> int:
         "max_abs_act": float(np.abs(base["act"][:n] - with_res["act"][:n]).max()),
         "max_abs_residual": float(np.max(with_res["res"])) if with_res["res"].size else 0.0,
         "beta_res": BETA_RES,
+        "n_active": int(len(base["active"])),
+        "active_actuators": [int(v) for v in base["active"]],
     }
     report["pass"] = bool(max(report["max_abs_qpos"], report["max_abs_qvel"],
                               report["max_abs_ctrl"], report["max_abs_act"]) == 0.0)

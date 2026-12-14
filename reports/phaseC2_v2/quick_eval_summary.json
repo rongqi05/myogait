@@ -1,0 +1,62 @@
+{
+  "note": "Phase C2 v2 quick screen (8 unseen seeds, for the go/no-go decision only)",
+  "knee80_b0_100_107": {
+    "frozen_b0_reference": {
+      "completed": 0,
+      "median_duration_s": 1.68,
+      "note": "deterministic base falls at 1.68 s on every seed (Phase A2)"
+    },
+    "residual_v2_b0_u100": {
+      "n": 8,
+      "completed": 0,
+      "rate": 0.0,
+      "median_duration_s": 1.7,
+      "mean_duration_s": 1.7,
+      "mean_forward_distance": 1.194,
+      "mean_lateral_deviation": 0.89,
+      "residual_rms_mean": 0.02382,
+      "residual_saturation_fraction": 0.0
+    }
+  },
+  "knee80_b1_100_107": {
+    "frozen": {
+      "n": 8,
+      "completed": 1,
+      "median_duration_s": 2.12
+    },
+    "residual_v2_b1_u100": {
+      "n": 8,
+      "completed": 1,
+      "rate": 0.125,
+      "median_duration_s": 2.15,
+      "mean_duration_s": 2.85,
+      "mean_forward_distance": 1.171,
+      "mean_lateral_deviation": 1.223,
+      "residual_rms_mean": 0.02373,
+      "residual_saturation_fraction": 0.0
+    }
+  },
+  "cmu_a070_0_7": {
+    "frozen_seeds_0_7": {
+      "n": 8,
+      "completed": 2,
+      "median_duration_s": 3.94
+    },
+    "frozen_all20": {
+      "n": 20,
+      "completed": 4,
+      "rate": 0.2
+    },
+    "residual_v2_u100": {
+      "n": 8,
+      "completed": 3,
+      "rate": 0.375,
+      "median_duration_s": 3.87,
+      "mean_duration_s": 5.83,
+      "mean_forward_distance": 0.631,
+      "mean_lateral_deviation": 0.737,
+      "residual_rms_mean": 0.02013,
+      "residual_saturation_fraction": 0.0
+    }
+  }
+}

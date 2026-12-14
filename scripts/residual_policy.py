@@ -39,8 +39,8 @@ FEATURE_DIM = 19
 HIDDEN = (256, 128)
 BETA_RES = 0.10
 STD_INIT = 0.04
-STD_MIN = 0.01
-STD_MAX = 0.15
+STD_MIN = 0.02
+STD_MAX = 0.35
 TOUCH_SENSORS = ("l_foot", "l_toes", "r_foot", "r_toes")
 FLIGHT_FORCE_N = 5.0
 
@@ -96,11 +96,11 @@ def residual_mean(params, feat, beta_res: float = BETA_RES):
     return beta_res * jnp.tanh(mlp_out(params, feat))
 
 
-def residual_std(params):
-    """Exploration std of the *unbounded* residual, clipped to [STD_MIN, STD_MAX]."""
+def residual_std(params, lo: float = STD_MIN, hi: float = STD_MAX):
+    """Exploration std of the *unbounded* residual, clipped to [lo, hi]."""
     import jax.numpy as jnp
 
-    return jnp.clip(jnp.exp(params["log_std"]), STD_MIN, STD_MAX)
+    return jnp.clip(jnp.exp(params["log_std"]), lo, hi)
 
 
 def critic_value(params, feat):
@@ -113,10 +113,56 @@ def critic_value(params, feat):
 
 
 def apply_residual(u_base, delta, beta_res: float = BETA_RES):
-    """Bounded residual on top of the base action, then the actuator clip."""
+    """Bounded residual on top of the *clamped* base action.
+
+    The base mean action reaches |a| = 1.84 and the env clips at +-1, so adding
+    the residual to the unclamped value leaves a dead zone on every saturated
+    muscle.  Clamping the base first lets a negative/positive residual pull a
+    saturated membrane back::
+
+        u = clip( clip(u_base, -1, 1) + clip(delta, -beta_res, beta_res), -1, 1)
+
+    With ``delta == 0`` this equals ``clip(u_base)``, which the env produces
+    anyway (DefaultControl clips to the actuator range), so the zero-residual
+    rollout stays bit-identical to the base.
+    """
     import jax.numpy as jnp
 
-    return jnp.clip(u_base + jnp.clip(delta, -beta_res, beta_res), -1.0, 1.0)
+    return jnp.clip(jnp.clip(u_base, -1.0, 1.0) + jnp.clip(delta, -beta_res, beta_res), -1.0, 1.0)
+
+
+def scatter_residual(delta, active_idx, nu: int):
+    """Embed an active-dim residual into the full action vector (zeros elsewhere)."""
+    import numpy as _np
+
+    if isinstance(delta, _np.ndarray):
+        out = _np.zeros(delta.shape[:-1] + (nu,), dtype=delta.dtype)
+        out[..., _np.asarray(active_idx, int)] = delta
+        return out
+    import jax.numpy as jnp
+
+    z = jnp.zeros(delta.shape[:-1] + (nu,), dtype=delta.dtype)
+    return z.at[..., jnp.asarray(active_idx)].set(delta)
+
+
+def active_actuators(model):
+    """Actuator indices the residual may move: both lower limbs, sorted.
+
+    Uses the anatomical groups already validated by the Phase A F0 gate
+    (``_env_builder.muscle_groups``) instead of a hard-coded dimension.  Every
+    other actuator keeps a residual of exactly 0.
+    """
+    from _env_builder import muscle_groups
+
+    groups = muscle_groups(model)
+    idx = np.concatenate([np.asarray(groups[k]["indices"], dtype=int)
+                          for k in ("left_lower", "right_lower")])
+    idx = np.unique(idx)
+    if idx.size == 0:
+        raise RuntimeError("no lower-limb actuators found")
+    if not np.all((idx >= 0) & (idx < model.nu)):
+        raise RuntimeError("lower-limb actuator index out of range")
+    return idx.astype(np.int32)
 
 
 def gaussian_logp(delta, mu, std):
@@ -216,7 +262,7 @@ def features(model, data, idx, ref_knee_r: float, ref_knee_l: float, alpha_f0: f
 # ---------------------------------------------------------------------------
 # checkpoint I/O (single format for the CPU trainer, the MJX trainer and eval)
 # ---------------------------------------------------------------------------
-NORM_KEYS = ("norm_mean", "norm_var", "norm_count", "beta_res")
+NORM_KEYS = ("norm_mean", "norm_var", "norm_count", "beta_res", "active_actuators")
 
 
 class RunningNorm:
@@ -279,7 +325,8 @@ def normalise(phi, norm_mean, norm_var):
     return jnp.clip((phi - norm_mean) / den, -NORM_CLIP, NORM_CLIP)
 
 
-def save_head(path, params, norm=None, beta_res: float = BETA_RES) -> None:
+def save_head(path, params, norm=None, beta_res: float = BETA_RES,
+              active_actuators=None) -> None:
     """Write actor+critic params, the feature normaliser and beta_res to one npz.
 
     ``norm`` is a :class:`RunningNorm` (or its ``state_dict``).  The normaliser is
@@ -289,13 +336,23 @@ def save_head(path, params, norm=None, beta_res: float = BETA_RES) -> None:
     if norm is not None:
         payload.update(norm.state_dict() if hasattr(norm, "state_dict") else dict(norm))
     payload["beta_res"] = np.asarray(beta_res, np.float32)
+    if active_actuators is not None:
+        payload["active_actuators"] = np.asarray(active_actuators, np.int32)
     np.savez(path, **payload)
 
 
 def load_head(path):
-    """Return (params, norm_dict, beta_res); norm_dict is {} for legacy heads."""
+    """Return (params, norm_dict, beta_res, active_actuators).
+
+    Legacy 354-dim heads have no ``active_actuators`` key: they default to the
+    full action vector, i.e. ``np.arange(params["w3"].shape[1])``.
+    """
     raw = np.load(path)
     params = {k: raw[k] for k in raw.files if k not in NORM_KEYS}
     norm = {k: raw[k] for k in ("norm_mean", "norm_var", "norm_count") if k in raw.files}
     beta = float(raw["beta_res"]) if "beta_res" in raw.files else BETA_RES
-    return params, norm, beta
+    if "active_actuators" in raw.files:
+        active = np.asarray(raw["active_actuators"], dtype=np.int64)
+    else:
+        active = np.arange(int(np.asarray(params["w3"]).shape[1]), dtype=np.int64)
+    return params, norm, beta, active

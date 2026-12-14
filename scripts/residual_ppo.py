@@ -12,8 +12,8 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-from residual_policy import (BETA_RES, apply_residual, critic_value, gaussian_logp,
-                             residual_mean, residual_std)
+from residual_policy import (BETA_RES, STD_MAX, STD_MIN, apply_residual, critic_value,
+                             gaussian_logp, residual_mean, residual_std)
 
 VF_COEF = 0.5
 ENT_COEF = 0.0
@@ -21,10 +21,11 @@ CLIP_EPS = 0.2
 
 
 def ppo_loss(params, batch, clip_eps: float = CLIP_EPS, vf_coef: float = VF_COEF,
-             ent_coef: float = ENT_COEF, beta_res: float = BETA_RES):
+             ent_coef: float = ENT_COEF, beta_res: float = BETA_RES,
+             std_lo: float = STD_MIN, std_hi: float = STD_MAX):
     phi, delta, logp_old, adv, ret, val_old = batch
     mu = residual_mean(params, phi, beta_res)
-    std = residual_std(params)
+    std = residual_std(params, std_lo, std_hi)
     logp = gaussian_logp(delta, mu, std)
     log_ratio = jnp.clip(logp - logp_old, -20.0, 20.0)
     ratio = jnp.exp(log_ratio)
@@ -56,14 +57,16 @@ def ppo_update(params, opt, opt_state, batch, **kw):
     return params, opt_state, metrics
 
 
-def evaluate_actions(params, phi, beta_res: float = BETA_RES):
+def evaluate_actions(params, phi, beta_res: float = BETA_RES,
+                     std_lo: float = STD_MIN, std_hi: float = STD_MAX):
     """mu / std of the residual for a batch of features (used by trainers/eval)."""
-    return residual_mean(params, phi, beta_res), residual_std(params)
+    return residual_mean(params, phi, beta_res), residual_std(params, std_lo, std_hi)
 
 
-def action_from_base(u_base, params, phi, seed=None, beta_res: float = BETA_RES):
+def action_from_base(u_base, params, phi, seed=None, beta_res: float = BETA_RES,
+                     std_lo: float = STD_MIN, std_hi: float = STD_MAX):
     """Sample (if seed is not None) and apply the residual; returns (a, delta, mu, std)."""
-    mu, std = evaluate_actions(params, phi, beta_res)
+    mu, std = evaluate_actions(params, phi, beta_res, std_lo, std_hi)
     if seed is None:
         delta = mu
     else:

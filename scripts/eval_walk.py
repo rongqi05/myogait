@@ -278,12 +278,14 @@ def rollout(
     res = None
     if residual_head:
         from residual_policy import (BETA_RES, apply_residual, feature_indices, features,
-                                     load_head, normalise, residual_mean)
-        _p, _n, _beta = load_head(residual_head)
+                                     load_head, normalise, residual_mean, scatter_residual)
+        _p, _n, _beta, _active = load_head(residual_head)
         res = {
             "params": {k: jnp.asarray(v) for k, v in _p.items()},
             "norm": _n,
             "beta": _beta,
+            "active": np.asarray(_active, int),
+            "nu": int(model.nu),
             "idx": feature_indices(model),
             "mean": jax.jit(lambda p, phi, b: residual_mean(p, phi, b)),
             "apply": jax.jit(lambda u, d, b: apply_residual(u, d, b)),
@@ -422,7 +424,8 @@ def rollout(
             res["rms_sum"] += float(np.sqrt(np.mean(mu_res ** 2)))
             res["sat"] += int(np.mean(np.abs(mu_res) > 0.99 * res["beta"]) > 0.0)
             res["absmax"] = max(res["absmax"], float(np.max(np.abs(mu_res))))
-            action = res["apply"](action[0], jnp.asarray(mu_res), res["beta"])[None]
+            delta_full = scatter_residual(mu_res, res["active"], res["nu"])
+            action = res["apply"](action[0], jnp.asarray(delta_full), res["beta"])[None]
         obs, reward, absorbing, done, info = env.step(action)
         n_steps += 1
 

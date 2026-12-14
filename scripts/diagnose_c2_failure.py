@@ -104,6 +104,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--arms", nargs="+", required=True, help="name=directory pairs (dir of stochastic_seed*.json)")
     ap.add_argument("--out", default="reports/phaseC2/failure_diagnostics.json")
+    ap.add_argument("--seeds", type=int, nargs="+", default=None,
+                    help="restrict to these seeds so two arms are compared on the same subset")
     args = ap.parse_args()
 
     report = {}
@@ -113,6 +115,9 @@ def main() -> int:
         name, directory = spec.split("=", 1)
         files = sorted(glob.glob(f"{directory}/stochastic_seed*.json")) or \
             sorted(glob.glob(f"{directory}/stochastic/stochastic_seed*.json"))
+        if args.seeds is not None:
+            want = set(args.seeds)
+            files = [f for f in files if json.loads(Path(f).read_text()).get("seed") in want]
         rows = [analyse(f) for f in files]
         fell = [r for r in rows if not r["completed"]]
         res = [r["residual_rms_mean"] for r in rows if r["residual_rms_mean"] is not None]

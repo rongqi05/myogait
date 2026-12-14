@@ -43,8 +43,9 @@ import optax
 
 from mjx_env import (CHECKPOINT, build_mjx_env, make_features_jax, ref_qpos_from_carry,
                      unwrap_mjx_state)
-from residual_policy import (BETA_RES, FEATURE_DIM, apply_residual, critic_value, gaussian_logp,
-                             init_params, mlp_out, normalise, residual_std, save_head, RunningNorm)
+from residual_policy import (BETA_RES, FEATURE_DIM, STD_MAX, STD_MIN, active_actuators,
+                             apply_residual, critic_value, gaussian_logp, init_params, mlp_out,
+                             normalise, residual_std, save_head, scatter_residual, RunningNorm)
 from residual_ppo import ppo_update
 
 
@@ -72,7 +73,8 @@ def _gae(rew, val, done, absorbing, v_trunc, v_final, gamma, lam):
 
 
 def build_rollout(env, feats_jax, base_apply, base_vars, th, alpha, beta_res,
-                  base_noise_scale, gamma, lam, res_penalty, res_smooth, rollout_len, nuisance):
+                  base_noise_scale, gamma, lam, res_penalty, res_smooth, rollout_len, nuisance,
+                  active_idx, std_lo, std_hi):
     """Return a jitted ``rollout(params, norm_mean, norm_var, env_state, obs, key)``."""
 
     def rollout(params, norm_mean, norm_var, env_state, obs, key):
@@ -95,12 +97,12 @@ def build_rollout(env, feats_jax, base_apply, base_vars, th, alpha, beta_res,
             phi = normalise(phi_raw, norm_mean, norm_var)
 
             mu = beta_res * jnp.tanh(mlp_out(params, phi))
-            std = residual_std(params)
+            std = residual_std(params, std_lo, std_hi)
             delta = mu + std * jax.random.normal(k_res, mu.shape)
             logp = gaussian_logp(delta, mu, std)
             value = critic_value(params, phi)
 
-            a = apply_residual(a_base, delta, beta_res)
+            a = apply_residual(a_base, scatter_residual(delta, active_idx, nuisance), beta_res)
             # regularise the deterministic mean, not the exploration noise
             obs2, rew, absorbing, done, _info, env_state2, trans_state, _tobs = \
                 env.step_with_transition(env_state, a)
@@ -114,13 +116,13 @@ def build_rollout(env, feats_jax, base_apply, base_vars, th, alpha, beta_res,
             v_trunc = critic_value(params, normalise(t_phi, norm_mean, norm_var))
 
             carry = (env_state2, obs2, key, prev_mu)
-            out = (phi, phi_raw, delta, logp, value, rew, done.astype(jnp.float32),
+            out = (phi, phi_raw, delta, mu, logp, value, rew, done.astype(jnp.float32),
                    absorbing.astype(jnp.float32), v_trunc)
             return carry, out
 
-        init = (env_state, obs, key, jnp.zeros((obs.shape[0], nuisance), jnp.float32))
+        init = (env_state, obs, key, jnp.zeros((obs.shape[0], len(active_idx)), jnp.float32))
         (env_state_f, obs_f, key_f, _pm), out = jax.lax.scan(body, init, None, rollout_len)
-        phi, phi_raw, delta, logp, value, rew, done, absorbing, v_trunc = out
+        phi, phi_raw, delta, mu, logp, value, rew, done, absorbing, v_trunc = out
 
         # bootstrap value of the state after the rollout (used when the last step is not done)
         mjx_state = unwrap_mjx_state(env_state_f)
@@ -130,7 +132,7 @@ def build_rollout(env, feats_jax, base_apply, base_vars, th, alpha, beta_res,
 
         adv, ret = _gae(rew, value, done, absorbing, v_trunc, v_final, gamma, lam)
         aux = {"phi_raw": phi_raw, "rew": rew, "done": done, "absorbing": absorbing,
-               "delta": delta, "value": value, "adv": adv, "ret": ret, "logp": logp}
+               "delta": delta, "mu": mu, "value": value, "adv": adv, "ret": ret, "logp": logp}
         return (env_state_f, obs_f, key_f), aux
 
     return jax.jit(rollout)
@@ -155,6 +157,9 @@ def main() -> int:
     ap.add_argument("--vf_coef", type=float, default=0.5)
     ap.add_argument("--ent_coef", type=float, default=0.0)
     ap.add_argument("--beta_res", type=float, default=BETA_RES)
+    ap.add_argument("--std_init", type=float, default=0.04)
+    ap.add_argument("--std_min", type=float, default=STD_MIN)
+    ap.add_argument("--std_max", type=float, default=STD_MAX)
     ap.add_argument("--f0_set", type=float, nargs="+", default=[1.0, 0.85, 0.70])
     ap.add_argument("--base_noise_scale", type=float, default=1.0)
     ap.add_argument("--res_penalty", type=float, default=0.005)
@@ -194,7 +199,11 @@ def main() -> int:
     th = buckets[0]["base_env"].th
 
     nu = int(buckets[0]["base_env"]._mdp_info.action_space.shape[0])
-    params = init_params(jax.random.key(args.seed), feature_dim=FEATURE_DIM, out_dim=nu)
+    active_idx = active_actuators(buckets[0]["base_env"]._model)
+    n_active = int(len(active_idx))
+    print(f"[action] residual acts on {n_active}/{nu} actuators (both lower limbs)", flush=True)
+    params = init_params(jax.random.key(args.seed), feature_dim=FEATURE_DIM, out_dim=n_active,
+                         std_init=args.std_init)
     # The optax schedule counts *gradient* (minibatch) steps, not PPO updates:
     # one update does `epochs * ceil(n_transitions / minibatches)` opt.update calls.
     n_trans = per_bucket * n_buckets * args.rollout_len
@@ -211,17 +220,19 @@ def main() -> int:
     norm_mean = jnp.asarray(norm.mean, jnp.float32)
     norm_var = jnp.asarray(norm.var, jnp.float32)
 
+    active_j = jnp.asarray(active_idx)
     rollouts = []
     for b in buckets:
         rollouts.append(build_rollout(b["env"], feats_jax, base_apply, base_vars, th, b["alpha"],
                                       args.beta_res, args.base_noise_scale, args.gamma, args.lam,
                                       args.res_penalty, args.res_smooth, args.rollout_len,
-                                      int(buckets[0]["base_env"]._mdp_info.action_space.shape[0])))
+                                      nu, active_j, args.std_min, args.std_max))
 
     @jax.jit
     def _step(params, opt_state, batch):
         return ppo_update(params, opt, opt_state, batch, clip_eps=args.clip_eps,
-                          vf_coef=args.vf_coef, ent_coef=args.ent_coef, beta_res=args.beta_res)
+                          vf_coef=args.vf_coef, ent_coef=args.ent_coef, beta_res=args.beta_res,
+                          std_lo=args.std_min, std_hi=args.std_max)
 
     key = jax.random.key(args.seed)
     states, obss = [], []
@@ -235,7 +246,7 @@ def main() -> int:
     rows = []
     t0 = time.time()
     for update in range(1, args.updates + 1):
-        phis, raw_phis, deltas, logps, advs, rets, vals = [], [], [], [], [], [], []
+        phis, raw_phis, deltas, mus, logps, advs, rets, vals = [], [], [], [], [], [], [], []
         rew_means, done_means, abs_means = [], [], []
         for i, b in enumerate(buckets):
             key, k = jax.random.split(key)
@@ -245,6 +256,7 @@ def main() -> int:
             raw_phis.append(aux["phi_raw"].reshape(T * E, -1))
             phis.append(normalise(aux["phi_raw"], norm_mean, norm_var).reshape(T * E, -1))
             deltas.append(aux["delta"].reshape(T * E, -1))
+            mus.append(aux["mu"].reshape(T * E, -1))
             logps.append(aux["logp"].reshape(T * E))
             advs.append(aux["adv"].reshape(T * E))
             rets.append(aux["ret"].reshape(T * E))
@@ -253,6 +265,7 @@ def main() -> int:
             done_means.append(float(jnp.mean(aux["done"])))
             abs_means.append(float(jnp.mean(aux["absorbing"])))
 
+        mu_all = np.asarray(jnp.concatenate(mus, 0))
         phi_all = np.asarray(jnp.concatenate(phis, 0))
         delta_all = np.asarray(jnp.concatenate(deltas, 0))
         norm.update(np.asarray(jnp.concatenate(raw_phis, 0)))
@@ -287,7 +300,8 @@ def main() -> int:
             "explained_var": round(float(metrics["explained_var"]), 4),
             "delta_rms": round(float(np.sqrt(np.mean(delta_all ** 2))), 5),
             "delta_clip_frac": round(float(np.mean(np.abs(delta_all) > args.beta_res)), 4),
-            "std_mean": round(float(np.mean(np.asarray(residual_std(params)))), 5),
+            "mu_rms": round(float(np.sqrt(np.mean(mu_all ** 2))), 5),
+            "std_mean": round(float(np.mean(np.asarray(residual_std(params, args.std_min, args.std_max)))), 5),
             "reward_mean": round(float(np.mean(rew_means)), 4),
             "termination_rate": round(float(np.mean(done_means)), 4),
             "terminated_rate": round(float(np.mean(abs_means)), 4),
@@ -299,10 +313,11 @@ def main() -> int:
         if update == 1 or update % 5 == 0:
             print(" ".join(f"{k}={v}" for k, v in row.items()), flush=True)
         if args.save_every and update % args.save_every == 0:
-            save_head(out_dir / f"residual_head_u{update}.npz", params, norm, args.beta_res)
+            save_head(out_dir / f"residual_head_u{update}.npz", params, norm, args.beta_res,
+                      active_idx)
             print(f"[ckpt] u{update} @ {time.time() - t0:.0f}s", flush=True)
 
-    save_head(out_dir / "residual_head.npz", params, norm, args.beta_res)
+    save_head(out_dir / "residual_head.npz", params, norm, args.beta_res, active_idx)
     with open(out_dir / "train_curve.csv", "w", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
         writer.writeheader()
