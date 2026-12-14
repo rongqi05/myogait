@@ -1,0 +1,30 @@
+{
+  "knee80": {
+    "motion": "Stroke50/TVC03/BWA6_knee80",
+    "frames": 675,
+    "duration_s": 6.74,
+    "distance_m": 1.767,
+    "v_ref_m_s": 0.2621
+  },
+  "tvc33": {
+    "motion": "Stroke50/TVC33/BWA04",
+    "frames": 800,
+    "duration_s": 7.99,
+    "distance_m": 1.71,
+    "v_ref_m_s": 0.214
+  },
+  "tvc39": {
+    "motion": "Stroke50/TVC39/BWA03",
+    "frames": 800,
+    "duration_s": 7.99,
+    "distance_m": 1.71,
+    "v_ref_m_s": 0.214
+  },
+  "cmu": {
+    "motion": "CMU/120/cmu120_19_straight_h000",
+    "frames": 1000,
+    "duration_s": 9.99,
+    "distance_m": 4.644,
+    "v_ref_m_s": 0.4648
+  }
+}

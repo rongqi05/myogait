@@ -442,7 +442,9 @@
         "ctrl_sat": 0.0,
         "reward_sum": 75.46885009109974
       }
-    ]
+    ],
+    "v_over_vref": 1.766,
+    "mean_avg_forward_speed": 0.4629
   },
   "knee80_res_b1": {
     "n": 32,
@@ -985,7 +987,9 @@
         "residual_saturation_fraction": 0.0,
         "residual_absmax": 0.025218859314918518
       }
-    ]
+    ],
+    "v_over_vref": 1.786,
+    "mean_avg_forward_speed": 0.4682
   },
   "knee80_res_b0": {
     "n": 32,
@@ -1523,7 +1527,9 @@
         "residual_saturation_fraction": 0.0,
         "residual_absmax": 0.027701927348971367
       }
-    ]
+    ],
+    "v_over_vref": 2.773,
+    "mean_avg_forward_speed": 0.7268
   },
   "tvc33_frozen_b1": {
     "n": 32,
@@ -1967,7 +1973,9 @@
         "ctrl_sat": 0.0,
         "reward_sum": 744.6981593966484
       }
-    ]
+    ],
+    "v_over_vref": 1.419,
+    "mean_avg_forward_speed": 0.3036
   },
   "tvc33_res_b1": {
     "n": 32,
@@ -2509,7 +2517,9 @@
         "residual_saturation_fraction": 0.0,
         "residual_absmax": 0.02330256812274456
       }
-    ]
+    ],
+    "v_over_vref": 1.319,
+    "mean_avg_forward_speed": 0.2823
   },
   "tvc33_res_b0": {
     "n": 32,
@@ -3496,7 +3506,9 @@
         "ctrl_sat": 0.0,
         "reward_sum": 727.895614951849
       }
-    ]
+    ],
+    "v_over_vref": -1.794,
+    "mean_avg_forward_speed": -0.3839
   },
   "tvc39_res_b1": {
     "n": 32,
@@ -4039,7 +4051,9 @@
         "residual_saturation_fraction": 0.0,
         "residual_absmax": 0.020340045914053917
       }
-    ]
+    ],
+    "v_over_vref": -1.811,
+    "mean_avg_forward_speed": -0.3876
   },
   "cmu_a070_frozen_20seed_10s": {
     "n": 20,
@@ -4328,7 +4342,9 @@
         "ctrl_sat": 0.0,
         "reward_sum": 281.8331134915352
       }
-    ]
+    ],
+    "v_over_vref": -0.248,
+    "mean_avg_forward_speed": -0.1153
   },
   "cmu_a070_res_20seed_10s": {
     "n": 20,
@@ -4679,6 +4695,8 @@
         "residual_saturation_fraction": 0.0,
         "residual_absmax": 0.02928895317018032
       }
-    ]
+    ],
+    "v_over_vref": -0.247,
+    "mean_avg_forward_speed": -0.1148
   }
 }
