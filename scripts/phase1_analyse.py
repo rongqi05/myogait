@@ -220,13 +220,18 @@ def ref_audit(arm_dir_b: Path, arm_dir_k: Path):
     return out
 
 
-def muscle_audit(recs, arm: str):
-    """Hip ab-/adductor output on the loaded side, first two stances."""
+def muscle_audit(recs, arm: str, checkpoint: str = "artifacts/checkpoints/checkpoint_12500"):
+    """Hip ab-/adductor output on the loaded side, first two stances.
+
+    ``checkpoint`` only matters for the actuator *names* (the model is shared),
+    but passing it explicitly keeps the audit tied to the policy that produced
+    the recorded ``c_act``/``c_actuator_force``.
+    """
     import mujoco
 
     from _env_builder import build_eval_bundle, env_model
 
-    bundle = build_eval_bundle(checkpoint_path="artifacts/checkpoints/checkpoint_12500",
+    bundle = build_eval_bundle(checkpoint_path=checkpoint,
                               motion_path=f"Stroke50/TVC03/{arm}")
     m = env_model(bundle.env)
     names = [mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_ACTUATOR, i) for i in range(m.nu)]
@@ -245,7 +250,11 @@ def muscle_audit(recs, arm: str):
                         "act_mean": round(float(sub.mean()), 4),
                         "act_peak": round(float(sub.max()), 4),
                         "force_mean_n": round(float(fsub.mean()), 1),
-                        "force_peak_n": round(float(np.abs(fsub).max()), 1)})
+                        "force_peak_n": round(float(np.abs(fsub).max()), 1),
+                        "per_muscle": {names[i]: {
+                            "act_mean": round(float(act[sel][:, i].mean()), 4),
+                            "force_mean_n": round(float(force[sel][:, i].mean()), 1)}
+                            for i in idx[side]}})
     return out
 
 
@@ -256,6 +265,8 @@ def main() -> int:
     ap.add_argument("--seeds", type=int, nargs="+", default=list(range(8)))
     ap.add_argument("--table", default="reports/phase1_transitions.csv")
     ap.add_argument("--out", default="runs/phase1/summary.json")
+    ap.add_argument("--checkpoint", default="artifacts/checkpoints/checkpoint_12500",
+                    help="policy whose muscle output is audited (names come from its model)")
     args = ap.parse_args()
 
     root = Path(args.root)
@@ -273,7 +284,7 @@ def main() -> int:
                 "t_end": round(float(rec["c_t"][-1]), 2),
                 "end": "fall" if bool(rec["c_done"][-1]) else "window_end",
             }
-        per_arm[arm]["muscles"] = muscle_audit(recs, arm)
+        per_arm[arm]["muscles"] = muscle_audit(recs, arm, args.checkpoint)
 
     tpath = Path(args.table)
     tpath.parent.mkdir(parents=True, exist_ok=True)
@@ -314,6 +325,11 @@ def main() -> int:
         mus = per_arm[arm]["muscles"]
         for side in ("l", "r"):
             sel = [m for m in mus if m["side"] == side]
+            for m in sel:
+                pm = m["per_muscle"]
+                detail = " ".join(f"{k.replace('_l','').replace('_r','')}={v['act_mean']:.3f}/"
+                                  f"{v['force_mean_n']:.0f}N" for k, v in sorted(pm.items()))
+                print(f"   seed {m['seed']} {side}: {detail}")
             print(f"{arm:>12} {side}: act mean {np.mean([m['act_mean'] for m in sel]):.4f} "
                   f"peak {np.max([m['act_peak'] for m in sel]):.4f} | "
                   f"force mean {np.mean([m['force_mean_n'] for m in sel]):.1f} N "

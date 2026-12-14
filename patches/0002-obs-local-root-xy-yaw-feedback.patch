@@ -1,0 +1,132 @@
+diff --git a/fullbody/conf_fullbody.yaml b/fullbody/conf_fullbody.yaml
+index 50c8365..0a76ab7 100644
+--- a/fullbody/conf_fullbody.yaml
++++ b/fullbody/conf_fullbody.yaml
+@@ -40,6 +40,10 @@ experiment:
+       n_step_stride: 20
+       upper_body_xml_name: torso
+       enable_motion_phase: true  # Include motion phase [0,1] in goal observation
++      # Closed-loop root feedback (dx, dy, dyaw) in the character's yaw-only frame.
++      # Off by default: the observation stays 2418-dim and bit-identical to upstream.
++      # Turning it on gives 2421 dims and requires a matching expanded checkpoint.
++      enable_root_xy_yaw_feedback: false
+       use_concise_lookahead: true  # Use root_pos/vel deltas + site_rpos only (smaller obs)
+       sites_for_mimic:
+         - pelvis_mimic
+diff --git a/musclemimic/core/goals/trajectory.py b/musclemimic/core/goals/trajectory.py
+index fd3f08f..36d8581 100644
+--- a/musclemimic/core/goals/trajectory.py
++++ b/musclemimic/core/goals/trajectory.py
+@@ -23,6 +23,12 @@ from musclemimic.core.utils.site_mapping import create_site_mapper
+ logger = logging.getLogger(__name__)
+ 
+ 
++def _quat_to_yaw(quat, backend):
++    """Yaw of a [w, x, y, z] quaternion (same convention as the root-velocity reward)."""
++    w, x, y, z = quat[0], quat[1], quat[2], quat[3]
++    return backend.arctan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
++
++
+ class GoalTrajMimic(Goal):
+     """
+     A class representing a trajectory goal in keypoint space (defined by sites) and joint properties.
+@@ -53,6 +59,12 @@ class GoalTrajMimic(Goal):
+         self.enable_mimic_site_rpos_observations = bool(
+             kwargs.pop("enable_mimic_site_rpos_observations", info_props.get("enable_mimic_site_rpos_observations", True))
+         )
++        # Optional closed-loop root feedback: (dx, dy, dyaw) in the character's own
++        # yaw-only frame. Off by default, so the observation stays bit-identical to
++        # upstream. See patches/0002-obs-local-root-xy-yaw-feedback.patch.
++        self.enable_root_xy_yaw_feedback = bool(
++            kwargs.pop("enable_root_xy_yaw_feedback", info_props.get("enable_root_xy_yaw_feedback", False))
++        )
+         visualize_goal = bool(kwargs.get("visualize_goal", False))
+         n_visual_geoms = int(
+             kwargs.pop(
+@@ -68,6 +80,7 @@ class GoalTrajMimic(Goal):
+         self._qpos_ind = None
+         self._qvel_ind = None
+         self._root_qpos_ind = None  # Full root qpos indices (xyz + quat)
++        self._root_quat_ind = None  # Root quaternion qpos indices (4)
+         self._root_qvel_ind = None  # Full root qvel indices (linear + angular vel)
+         self._size_additional_observation = None
+ 
+@@ -112,6 +125,7 @@ class GoalTrajMimic(Goal):
+ 
+         # Store full root indices for simplified lookahead (root pos xyz + root vel 6D)
+         self._root_qpos_ind = mj_jntid2qposid(root_free_joint_id, model)[:3]  # xyz only
++        self._root_quat_ind = mj_jntid2qposid(root_free_joint_id, model)[3:7]  # quaternion (w,x,y,z)
+         self._root_qvel_ind = mj_jntid2qvelid(root_free_joint_id, model)  # 6D linear + angular vel
+ 
+         n_relative_sites = len(self._info_props["sites_for_mimic"]) - 1
+@@ -132,6 +146,8 @@ class GoalTrajMimic(Goal):
+ 
+         motion_phase_dim = 1 if self.enable_motion_phase else 0
+         self._dim += motion_phase_dim
++        if self.enable_root_xy_yaw_feedback:
++            self._dim += 3  # (dx_local, dy_local, dyaw), appended last
+         if self.enable_mimic_site_rpos_observations:
+             self._size_additional_observation = size_for_sites_full  # rpos + rvel + rangles
+         else:
+@@ -324,6 +340,9 @@ class GoalTrajMimic(Goal):
+                 motion_phase = traj_state.subtraj_step_no / backend.maximum(trajectory_length, 1)
+                 goal_components.append(backend.atleast_1d(motion_phase))
+ 
++            if self.enable_root_xy_yaw_feedback:
++                goal_components.append(self._root_xy_yaw_feedback(env, data, carry, backend))
++
+             goal = backend.concatenate(goal_components)
+             return goal, carry
+         else:
+@@ -331,8 +350,51 @@ class GoalTrajMimic(Goal):
+             if self.enable_motion_phase:
+                 motion_phase = traj_state.subtraj_step_no / backend.maximum(trajectory_length, 1)
+                 goal_components.append(backend.atleast_1d(motion_phase))
++            if self.enable_root_xy_yaw_feedback:
++                goal_components.append(self._root_xy_yaw_feedback(env, data, carry, backend))
+             return backend.concatenate(goal_components), carry
+ 
++    def _root_xy_yaw_feedback(self, env, data, carry, backend):
++        """Closed-loop root state error in the character's own heading frame.
++
++        Returns ``(dx_local, dy_local, dyaw)``:
++
++        * ``dx/dy`` -- horizontal error of the simulation root against the
++          reference, expressed in the simulation's yaw-only frame, so a turned
++          body still reads "forward/backward" and "left/right" correctly (a
++          world-frame error would silently swap meaning after a yaw drift).
++          The reference xy is aligned exactly like ``MimicReward``'s root
++          position term: minus the trajectory xy at the episode's start step.
++        * ``dyaw`` -- wrapped heading error in ``[-pi, pi]``.
++
++        Both quantities are otherwise invisible to the policy: ``FreeJointPosNoXY``
++        drops x,y from the joint observation and the trajectory lookahead is a pure
++        ``ref - ref`` delta, so before this term the policy could only observe the
++        root *velocity*.
++        """
++        # JAX refuses numpy index arrays under jit; convert the same way the
++        # lookahead code above does.
++        xy_ind = backend.asarray(np.asarray(self._root_qpos_ind[:2])) if backend == jnp \
++            else self._root_qpos_ind[:2]
++        quat_ind = backend.asarray(np.asarray(self._root_quat_ind)) if backend == jnp \
++            else self._root_quat_ind
++
++        ref_qpos = env.th.get_current_traj_data(carry, backend).qpos
++        init_qpos = env.th.get_init_traj_data(carry, backend).qpos
++
++        d_xy = data.qpos[xy_ind] - (ref_qpos[xy_ind] - init_qpos[xy_ind])
++
++        yaw_sim = _quat_to_yaw(data.qpos[quat_ind], backend)
++        yaw_ref = _quat_to_yaw(ref_qpos[quat_ind], backend)
++
++        cos_yaw, sin_yaw = backend.cos(yaw_sim), backend.sin(yaw_sim)
++        dx_local = cos_yaw * d_xy[0] + sin_yaw * d_xy[1]
++        dy_local = -sin_yaw * d_xy[0] + cos_yaw * d_xy[1]
++        yaw_diff = yaw_sim - yaw_ref
++        d_yaw = backend.arctan2(backend.sin(yaw_diff), backend.cos(yaw_diff))
++
++        return backend.stack([dx_local, dy_local, d_yaw])
++
+     @property
+     def has_visual(self) -> bool:
+         """Check if the goal supports visualization."""

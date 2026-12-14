@@ -3,7 +3,8 @@
 冻结 MuscleMimic `mm-10m-2`（`artifacts/checkpoints/checkpoint_12500`）在
 `Stroke50/TVC03/BWA6_knee80` 上从第 **1.86–2.26 s（第一次支撑转换）** 跌倒的问题，
 本轮用"严格单因子 + 定量证伪"的方式定位并尝试修复。结论：**根因已定位到可复现的物理量与
-机制，但三条修复路径全部未通过验收门槛；下一步需要一个观测层面的决策。**
+机制；Phase 2B 的三条路径与 Phase 2C 的观测闭环（选项 A）全部未通过验收门槛，且选项 A 的
+失败原因已定量定位为"新输入通道在现有预算下长不出权重"。下一步需要一个初始化/预热的决策。**
 
 详细过程、命令与逐条证据见 [hemiparetic_adaptation_log.md](hemiparetic_adaptation_log.md)。
 
@@ -79,7 +80,8 @@
 | 依赖锁 | `configs/constraints.txt`：`musclemimic_models==1.0.5`（不得升级，1.0.6 翻转左膝等式约束符号） |
 | 观测 / 动作 | 2418 维 / 354 维，17 个 `sites_for_mimic`（未改） |
 | 参考 | `Stroke50/TVC03/BWA6_knee80`，sha256 前缀 `2d9117c598dfab03`，676 帧 @10 ms，ROM 17.61° |
-| 目前最好 | `runs/finetune/phase2b_arm3_32x64_1200u/checkpoints/261210T132855-pid50597-fc94df/checkpoint_13100`（5/8 走完，**未达验收**） |
+| 目前最好（轨迹质量） | `runs/finetune/obs2421_a_32x64_600u/checkpoints/261214T075309-pid23712-184949/checkpoint_199`（5/8 走完、侧偏 ≤0.41 m、航向 ≤61°、奖励 574–616，**完成率与前进距离未达验收**） |
+| Arm 3 参考点 | `runs/finetune/phase2b_arm3_32x64_1200u/checkpoints/261210T132855-pid50597-fc94df/checkpoint_13100`（5/8，但侧偏 1.33–1.70 m） |
 | 冻结基线产物 | `runs/right_knee_fix/knee80/stochastic/`（8 s / 800 步） |
 | 资源 | 峰值显存 6520–6524 MiB（< 7.5 GiB），单进程，128 k 预算 wall 4:36，1.23 M 预算 wall 43:55 |
 
@@ -109,6 +111,16 @@ PYTHONPATH=external/MuscleMimic:scripts .venv-gmr/bin/python scripts/analyze_kne
 PYTHONPATH=external/MuscleMimic:scripts .venv/bin/python scripts/phase2b_plot.py \
   --arms frozen:runs/right_knee_fix/knee80 arm1:... --out runs/phase2b/arms_overview.png
 
+# ---- Phase 2C（选项 A：观测 2418 -> 2421）----
+bash patches/apply_root_xy_yaw_feedback.sh          # 应用（--reverse 反向；幂等）
+PYTHONPATH=external/MuscleMimic:scripts .venv/bin/python scripts/expand_ckpt_obs.py \
+  --src artifacts/checkpoints/checkpoint_12500 --out_dir runs/finetune/ckpt_12500_obs2421
+PYTHONPATH=external/MuscleMimic:scripts .venv/bin/python scripts/obs2421_gate0.py   # Gate 0，必须全 True
+# 训练（RESUME 指向扩维 checkpoint；EXTRA_ARGS 见 reports/hemiparetic_adaptation_log.md 2C.3）
+PYTHONPATH=external/MuscleMimic:scripts .venv/bin/python scripts/phase2b_weight_delta.py \
+  artifacts/checkpoints/checkpoint_12500 <ckpt>     # 新增 3 行权重的 rms 与占比
+PYTHONPATH=external/MuscleMimic:scripts .venv/bin/python scripts/obs2421_sensitivity.py --checkpoint <ckpt>
+
 # 训练（唯一入口，EXTRA_ARGS 传 Hydra 覆盖）
 MOTION=Stroke50/TVC03/BWA6_knee80 NENV=32 STEPS=64 UPDATES=100 MINIBATCHES=8 LR=3e-5 \
   SEED=0 RUN=$PWD/runs/finetune/<name> EXTRA_ARGS="experiment.anneal_lr=false ..." \
@@ -126,7 +138,47 @@ MOTION=Stroke50/TVC03/BWA6_knee80 NENV=32 STEPS=64 UPDATES=100 MINIBATCHES=8 LR=
 5. 未做：Phase 3（多患者筛选、`configs/eval_hemiparetic.json`、F0 课程）；
    观测层改动（选项 A）与残差权限改动（选项 B）都需要你确认后再执行。
 
-## 6. 决策请求（二选一，均为单因子）
+## 6. Phase 2C（选项 A 已执行）：局部航向系 3 维闭环反馈 —— **未通过，但定位到一个新的、更硬的阻塞**
+
+观测从 2418 扩到 **2421**（末 3 维 `dx_local, dy_local, dyaw`，投影到角色当前 yaw-only 航向系），
+Actor+Critic 首层与 `RunningMeanStd` 同步扩维（新列零初始化，新维 `var=[0.0625,0.0625,0.1225]`）。
+改动为可逆补丁 `patches/0002-obs-local-root-xy-yaw-feedback.patch` + `apply_root_xy_yaw_feedback.sh`。
+
+**Gate 0（0 步自检，全通过）**：开关关闭 → 120 步回放与打补丁前采集**逐位相同**（`max|Δ|=0.0`，2418 维）；
+扩维 checkpoint 未训练 → 与冻结 checkpoint **逐位相同**（qpos/qvel/ctrl/act/reward 全部 `max|Δ|=0.0`），
+而新增 3 维逐帧非零；`+0.1 m` 根位移投影后模长 0.1、正交、与 ψ=1.331 rad 一致，`yaw+0.1` → `dyaw=0.1`。
+
+**训练**（seed 0，600 updates，32×64，constant LR 3e-5，温和奖励/终止 0.6）：峰值显存 **7075 MiB**、33:48。
+
+| 检查点 | 走完 | 走完平均前进 | 走完侧偏 | 走完航向 | 右膝承重期活动 | 最伸直时刻 |
+|---|---|---|---|---|---|---|
+| 冻结 | 2/8 | 2.16 m | 0.32–0.57 m | 46–67° | 19.14° | 0.78 s |
+| **@200** | **5/8** | 1.63 m | **0.27–0.41 m** | **37–61°** | 21.03° | 0.78 s |
+| @400 | 3/8 | 1.68 m | 0.33–1.19 m | 62–105° | — | — |
+| @600 | 0/8（出现后退出走） | — | — | 137–180° | — | — |
+
+- **唯一实质改善是侧偏/航向**：走完回合侧偏 ≤0.41 m（冻结 0.57，Arm 3 @600 为 1.33–1.70），
+  机制量也转向健康方向（第一左支撑期横向质心速度 −3…−10 cm/s 且出现反向，冻结为 +19…+30 的那几个种子；
+  `addlong_l` 激活 0.113 → 0.252）。
+- **但这个改善不是新反馈带来的**：实测策略对新增 3 维的动作敏感性只有旧维中位数的 **0.45 %**
+  （`scripts/obs2421_sensitivity.py`），首层新增 3 行的 rms 仅为原有行的 **0.5 %**
+  （`scripts/phase2b_weight_delta.py`）。零初始化通道要从 0 长到 ~3.5e-2 约需 200 倍，
+  600 次更新只走了 0.5 %。**"新增观测未被利用"，不是"被利用但仍拉不住"。**
+- 右膝跟踪没有改善（21.03°，目标 15–18°；最伸直 0.78 s），@400 起再次出现在奖励下"转头倒退"的崩坏。
+
+按预设 情况 3 止损：**不再加预算、不调奖励、不跑 SEED=1**。
+
+### 由此得到的下一步（三选一，需你决策；本轮未执行）
+
+1. **让新通道"不必从零长出"**：把新增 3 列初始化成与其他输入行同分布（缩放 1e-2），
+   或扩维后先做只训首层的预热 —— 数学上这是唯一能让 3 维反馈在 ~1 M transitions 内被用起来的改法。
+   判据：`dy_local` 敏感性达到旧维中位数的 ≥10 %，且 @200 的完成率 ≥6/8。
+2. **先把"倒退"从奖励/终止里排除**（航向与参考夹角硬终止），再延长预算；这是 @400/@600 崩坏的直接原因，
+   与观测无关（Arm 3 在 2418 维也照样崩）。
+3. **回到参考层**：`BWA6_knee80` 承重期右膝幅度只有 13.69°、最伸直 0.51 s，患者是 16.6°/0.47 s，
+   策略层再努力也追不到患者时序。
+
+## 7. 决策请求（已由选项 A 取代，保留备查）
 
 - **选项 A（推荐）**：观测追加 2 维"交叉偏移反馈"（`root x,y` 相对参考当前帧的水平差），
   2418 → 2420，首层 kernel 补两列零初始化，其余权重逐位不动（初始行为与冻结策略完全一致）。

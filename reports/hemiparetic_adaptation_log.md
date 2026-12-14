@@ -99,23 +99,31 @@ experiment.env_params.terminal_state_params.mean_site_deviation_threshold=0.4
 `pelvis_mimic`（site 0）被 `calculate_relative_site_quantities` 删除，所以是 16 个 site、48 维而非 51 维
 （`loco_mujoco/core/utils/math.py:377`）。
 
+**坐标系更正（2026-12-14 实测）**：这段 rpos 是 `p_site − p_pelvis_mimic` 的**世界系**差值
+（与 `mj_forward` 逐位吻合到 0.000000），不是先前写的"在 pelvis site 系下表达"；`dq_free`
+第 87–89 维同样是**世界系**线速度。本片段的初始朝向是 `yaw = 1.331 rad ≈ 76°`，
+因此世界 y 主要是**沿轨方向**、世界 x 主要是**横向**。下面的数值（由记录到的 obs 直接算出）
+不受影响，但**不能**把第 88 维称作"侧向速度"、把第 1990 维称作"横向位置"；
+第 1990 维是**竖直**分量（膝盖/根高度下沉）。
+
 用冻结统计量把 `0.5–2.0 s`（8 种子合并）逐维归一化后的 p1–p99 行程（`runs/phase1/obs_norm.json`）：
 
 | 量 | 维 | BWA6 归一化 p1…p99 | `BWA6_knee80` 归一化 p1…p99 |
 |---|---|---|---|
-| 根速度 x（前向） | 87 | 0.33…1.79 | 0.28…2.81 |
-| **根速度 y（侧向）** | 88 | −1.37…0.70 | **−0.80…+4.67** |
-| 根速度 z（竖直） | 89 | −1.41…1.42 | **−11.17…+1.66** |
-| `right_knee_mimic` rpos x/y/z | 1988/89/90 | 1.47…2.56 σ | **z: +0.67…+11.17** |
+| 根速度 世界 x | 87 | 0.33…1.79 | 0.28…2.81 |
+| **根速度 世界 y** | 88 | −1.37…0.70 | **−0.80…+4.67** |
+| 根速度 世界 z | 89 | −1.41…1.42 | **−11.17…+1.66** |
+| `right_knee_mimic` rpos（世界 x/y/z） | 1988/89/90 | 1.47…2.56 σ | **z: +0.67…+11.17** |
 | `right_knee_mimic` rangles | 2075–2080 | 2.3…4.0 σ | 4.7…7.4 σ |
 | `right_knee_mimic` rvel | 2132–2134 | 2.7…3.2 σ | 5.2…7.4 σ |
 | `knee_angle_r`（q_all_pos） | 64 | −0.84…1.39 | −1.00…2.53 |
 
 **结论**：归一化**没有压平**任何右膝或慢速信号——恰恰相反，`BWA6_knee80` 上这些量的 z 值在跌倒前
-被推到 **+4.7σ（侧向根速度）到 +11.2σ（右膝 site 横向位置 / 竖直根速度）**，即模拟状态早已远离
-训练分布。所以"信号被冻结统计量冻结/压平"这个假设**证伪**；数据支持的是 Q1 那条结构缺陷：
-侧向位移无可观测误差项，策略只能看到侧向速度（第 88 维），而它在同样 1.5 s 内已到 +4.7σ。
-这条 11σ 的偏离同时给出一个免费的前置警报量，实测（`z>2` 首次越线时刻 vs 回合结束时刻）：
+被推到 **+4.7σ（世界 y 根速度）到 +11.2σ（右膝 site 竖直位置 / 世界 z 根速度）**，即模拟状态早已
+远离训练分布。所以"信号被冻结统计量冻结/压平"这个假设**证伪**；数据支持的是 Q1 那条结构缺陷：
+水平位移没有可观测误差项，策略只能看到**世界系**速度（87–89 维），而它不会自己把世界系换成
+机身航向系。这条 11σ 的偏离同时给出一个描述性的前置警报量，实测（`z(dim 88) > 2` 首次越线时刻
+vs 回合结束时刻）：
 
 | 回合 | `z(dim 88) > 2` 首次时刻 | 回合结束 | 提前量 |
 |---|---|---|---|
@@ -128,8 +136,9 @@ experiment.env_params.terminal_state_params.mean_site_deviation_threshold=0.4
 | `BWA6_knee80` seed 0 / 5 | 从未越线 | 3.01 s（存活） | — |
 | `BWA6` seed 0–7 | 从未越线 | 3.01 s（存活） | — |
 
-即"归一化侧向根速度越过 2σ"在 6 个失败回合中全部于跌倒前 0.42–0.79 s 出现，2 个存活回合与
-`BWA6` 全部 8 个回合均不触发（14/14 分离）。这只是描述性的早期失效指示，不作为验收门槛。
+即"归一化世界 y 根速度越过 2σ"在 6 个失败回合中全部于跌倒前 0.42–0.79 s 出现，2 个存活回合与
+`BWA6` 全部 8 个回合均不触发（14/14 分离）。这只是描述性的早期失效指示，不作为验收门槛；
+它与"过速"是同一现象的两面（所有回合 v/v_ref 都偏高），因此不构成独立诊断。
 
 ---
 
@@ -513,3 +522,211 @@ Phase 2B 三条路径（机制、奖励权重、预算）实测结论：
   `scripts/phase2b_gate.py`、`scripts/phase2b_plot.py`、`scripts/phase2b_weight_delta.py`
 - 参考文件未被改动：`BWA6` sha256 前缀 `241b6a3f…`、`BWA6_knee80` sha256 前缀 `2d9117c598dfab03`
 - `external/MuscleMimic` 仍为 `47b653d`，无本地补丁；`musclemimic_models==1.0.5` 未变。
+
+---
+
+## Phase 2C（选项 A）：局部航向系 3 维闭环反馈（观测 2418 → 2421）
+
+决策依据见 `reports/hemiparetic_adaptation_summary.md` §6：Phase 2B 三条路径失败后，
+唯一未被触及的结构缺陷是"水平位置与航向不可观测"（Q1 开环）。本轮按你的指示执行选项 A，
+并做三项实现修正：投影到**角色当前 yaw-only 航向系**、同时扩 **Actor 与 Critic** 首层和归一化统计量、
+把 Arm 3 过激的奖励/终止阈值回调到温和档。
+
+### 2C.0 代码改动（可逆补丁）
+
+- `patches/0002-obs-local-root-xy-yaw-feedback.patch`（+62 行，2 个文件）：
+  `musclemimic/core/goals/trajectory.py` 新增 `enable_root_xy_yaw_feedback`（默认 `false`）
+  与 `_root_xy_yaw_feedback()`；`fullbody/conf_fullbody.yaml` 的 `goal_params` 增加同名开关默认关闭。
+- `patches/apply_root_xy_yaw_feedback.sh`：与 0001 同规范的幂等 apply/reverse 脚本（已实测正向、
+  幂等、反向三条路径干净，反向后 `git status` 为空）。
+- 反馈量的定义（`t` 为当前控制步）：
+
+  ```
+  d_xy  = qpos_sim[0:2] - (qpos_ref[0:2] - qpos_ref_init[0:2])     # 与 MimicReward 的 root_pos 同一基准
+  dx_local =  cos(yaw_sim)·dx + sin(yaw_sim)·dy                     # 前后
+  dy_local = -sin(yaw_sim)·dx + cos(yaw_sim)·dy                     # 左右
+  dyaw     = wrap_to_pi(yaw_sim - yaw_ref)                          # [-π, π]
+  ```
+
+  其中 `yaw = atan2(2(wz+xy), 1-2(y²+z²))`，与奖励里 `quat_to_yaw` 完全同一公式。
+
+### 2C.1 Gate 0：0 步逐位自检（全部通过，`runs/gate0_obs2421/report.json`）
+
+命令：`PYTHONPATH=external/MuscleMimic:scripts .venv/bin/python scripts/obs2421_gate0.py`
+
+| 检查 | 内容 | 结果 |
+|---|---|---|
+| C1 默认关闭 | 开关关闭时 120 步 rollout 对比**打补丁前**采集的 `runs/phase1/BWA6_knee80/seed0.npz` | `obs` 维 2418；`qpos/qvel/ctrl/act/obs` 最大 \|Δ\| 全部 **0.0** ✅ |
+| C2 扩维未训练 | 扩维 checkpoint（2421）对冻结 checkpoint（2418），同种子 120 步 | `qpos/qvel/ctrl/act/reward` 最大 \|Δ\| 全部 **0.0**；同时新增 3 维逐帧非零（max 0.652），证明它们是活的 ✅ |
+| C3 有限差分 | 手动 +0.1 m 根 x / +0.1 m 根 y / +0.1 rad yaw | 仅末 3 维（+ 合法联动维）变化；`yaw+0.1` → `dyaw = 0.09999999`；x/y 扰动投影后模长 0.1、互相正交（旋转角 ψ=1.331 rad 一致）；t=0 时三维 = `(0, 0, −2.8e-8)` ✅ |
+| C4 归一化 | 新维初值 | `var = [0.0625, 0.0625, 0.1225]`（正初值），`mean = 0`；冻结 `count = 2.048e9` 使这三项在整个微调期间基本不动 ✅ |
+
+C2 的 0.0 说明三列零权重让新输入在数学上完全不可见（`x_new @ 0 = 0`），所以**初始策略与
+`checkpoint_12500` 完全等价**；C3 说明前向/侧向不会在偏航后互换含义（这是直接选用航向系而非
+世界系的理由）。
+
+### 2C.2 扩维 checkpoint
+
+`scripts/expand_ckpt_obs.py` → `runs/finetune/ckpt_12500_obs2421/checkpoint_12500`
+（`expand_summary.json` 记录全部 8 个被扩维的叶节点：actor/critic 各 2 个 `block0*` kernel，
+以及 opt_state 里对应的 4 个 Muon `mu` 缓冲；`run_stats` 的 mean/var 各补 3 项）。
+**checkpoint 自带 config 也写了 `enable_root_xy_yaw_feedback: true`**，因此
+`build_eval_bundle` 会据此重建 2421 维环境，评估端不需要额外开关。
+
+### 2C.3 训练（单训练种子，600 次更新，温和奖励）
+
+```bash
+RESUME=$PWD/runs/finetune/ckpt_12500_obs2421/checkpoint_12500 \
+MOTION=Stroke50/TVC03/BWA6_knee80 NENV=32 STEPS=64 UPDATES=600 MINIBATCHES=8 LR=3e-5 SEED=0 \
+RUN=$PWD/runs/finetune/obs2421_a_32x64_600u \
+EXTRA_ARGS="experiment.anneal_lr=false \
+  experiment.env_params.goal_params.enable_root_xy_yaw_feedback=true \
+  +experiment.checkpoint_interval=100 \
+  experiment.env_params.reward_params.root_vel_w_sum=0.20 \
+  +experiment.env_params.reward_params.root_vel_w_exp=25.0 \
+  experiment.env_params.reward_params.root_pos_w_sum=0.15 \
+  +experiment.env_params.reward_params.root_pos_w_exp=20.0 \
+  experiment.env_params.reward_params.qpos_w_sum=0.25 \
+  experiment.env_params.reward_params.rquat_w_sum=0.05 \
+  experiment.env_params.terminal_state_params.root_deviation_threshold=0.6 \
+  experiment.env_params.terminal_state_params.mean_site_deviation_threshold=0.6" \
+  bash scripts/train_patient_finetune.sh
+```
+
+- 1.23 M transitions（32×64×600），常数 LR 3e-5，RSI 开，`residual_gate_init=-2.0` 不变。
+- **峰值显存 7075 MiB**（< 7.5 GiB 红线；比 Arm 3 的 6524 高，是 2421 维首层的开销），wall **33:48**，RSS 5.84 GiB，单进程。
+- checkpoint（**step 计数从头开始**，所以名字是 99/199/…；映射为 100/200/…/600 次更新）：
+  `runs/finetune/obs2421_a_32x64_600u/checkpoints/261214T075309-pid23712-184949/checkpoint_{99,199,299,399,499,599}`
+- 验证集 combined sweep metric：@300 = 2.5399，@600 = **2.4477**（与 Arm 3 的 2.5380/2.4136 同量级，同样后期下滑）。
+
+### 2C.4 配对 8 种子评估（同协议：stochastic / seed 0–7 / 8 s / 800 步 / 起始帧 0 / F0=1.0 / 无拐杖）
+
+| seed | 冻结 | obs2421 @200 | @400 | @600 |
+|---|---|---|---|---|
+| 0 | clip_end (2.55 m, 侧偏 0.57) | **clip_end** (1.47, 0.29) | 跌倒 2.62 s（转头） | 跌倒 2.31 s（转头） |
+| 1 | 跌倒 2.17 | 跌倒 2.33（1.02） | 跌倒 2.34（1.09） | 跌倒 2.18（1.06） |
+| 2 | 跌倒 2.22 | **clip_end** (1.59, 0.40) | **clip_end** (1.92, 0.33) | 跌倒 3.18（倒退） |
+| 3 | 跌倒 1.95 | 跌倒 2.07（1.32） | 跌倒 2.03（1.23） | 跌倒 2.04（1.22） |
+| 4 | 跌倒 2.20 | **clip_end** (1.71, 0.30) | 跌倒 2.35（倒退） | 跌倒 2.69（倒退） |
+| 5 | clip_end (1.76, 0.32) | **clip_end** (1.52, 0.27) | **clip_end** (1.63, 1.19) | 跌倒 2.71（倒退） |
+| 6 | 跌倒 1.89 | 跌倒 2.09（1.18） | 跌倒 2.09（1.12） | 跌倒 1.97（0.97） |
+| 7 | 跌倒 2.15 | **clip_end** (1.86, 0.41) | **clip_end** (1.49, 0.38) | 跌倒 3.38（倒退） |
+| **走完** | **2/8** | **5/8** | **3/8** | **0/8** |
+| 走完平均前进 | 2.16 m | **1.63 m** | 1.68 m | — |
+| 走完最大侧偏 | 0.57 m | **0.27–0.41 m** | 0.33–1.19 m | — |
+| 走完最大航向 | 46–67° | **37–61°** | 62–105° | — |
+| 走完官方奖励 | 531 / 589 | **574–616** | 521–624 | — |
+
+逐种子原始表：`reports/phase2b_perseed.csv`（新增 obs2421_200/400/600 三组）；
+图：`reports/figures/obs2421_arms_overview.png`。
+
+**Gate（预先固定）**：
+
+| 条件 | 阈值 | @200 | @400 | @600 |
+|---|---|---|---|---|
+| G1 完成率 | ≥ 6/8 | 5/8 ✗ | 3/8 ✗ | 0/8 ✗ |
+| G2 走完平均前进 | ≥ 1.85 m | 1.63 ✗ | 1.68 ✗ | — |
+| G3 侧偏 ≤0.80 m 且航向 ≤68° | 全部走完回合 | **5/5 ✓** | 1/3 ✗ | — |
+| G4 奖励不低于冻结 | — | ✓（599 vs 560） | ✓ | ✗ |
+
+### 2C.5 右膝承重期（`scripts/analyze_knee80_finetune.py`，@200 的 5 个走完回合）
+
+| 指标 | 冻结（2 回合） | Arm 3 @600（5） | obs2421 @200（5） | 患者 |
+|---|---|---|---|---|
+| 承重期右膝活动范围 | 19.14° | 20.26° | **21.03°** | 16.6°（目标 15–18°） |
+| 最伸直时刻 | 0.78 s | 0.70 s | **0.78 s** | 0.47 s |
+
+### 2C.6 机制复核（@200，`runs/obs2421/capture_at199`，3 s / 8 种子）
+
+3 s 重放精确复现评估结局（存活 0/2/4/5/7，跌倒 2.33/2.07/2.09 s）。
+第一左侧支撑期"质心相对承重足的横向速度"（负值 = 向支撑足内侧、即 BWA6 的健康方向）：
+
+| seed | 冻结 knee80 | obs2421 @200 | 是否走完 |
+|---|---|---|---|
+| 0 | −2.8 cm/s | **−9.5** cm/s（净 −22.8 cm，反向 −107.8） | 是 |
+| 2 | +30.5 | **−4.8**（净 −12.0） | 是 |
+| 4 | +22.9 | **−3.3**（净 −9.9） | 是 |
+| 5 | −8.7 | **−7.8**（净 −18.9） | 是 |
+| 7 | +24.3 | **−9.4**（净 −22.3，反向 −106.9） | 是 |
+| 1 | +20.2 | **+10.9**（净 +25.2） | 否 |
+| 3 | +28.0 | **+29.6**（净 +61.1） | 否 |
+| 6 | +19.2 | 第二支撑期 **+43.9** | 否 |
+
+即：**5 个存活回合的横向质心速度全部转成负值并出现反向（BWA6 型），3 个跌倒回合全部保持正值**——
+与"侧偏幅度 ≤0.41 m vs ≥0.97 m"完全一致。
+
+髋内收肌（`addlong_l`，0.5–2.0 s 均值，逐种子）：
+
+| 策略 | act（8 种子） | 力 |
+|---|---|---|
+| 冻结 `checkpoint_12500` | 0.219 / 0.044 / 0.024 / 0.098 / 0.054 / 0.339 / 0.059 / 0.065（均值 0.113） | −195…−4 N |
+| obs2421 @200 | 0.470 / 0.022 / 0.263 / 0.122 / 0.445 / 0.352 / 0.078 / 0.260（均值 **0.252**） | −422…−9 N |
+
+即 Phase 1 里被"关掉"的那组肌肉在本权重下**激活约翻倍**（0.113 → 0.252）。
+*注：本轮顺带修掉了 `phase1_analyse.py` 的两个缺陷——`muscle_audit` 之前把 checkpoint 硬编码成
+`checkpoint_12500`（对微调策略做审核时会读错策略），以及 `per_muscle` 里用列位置而不是执行器索引
+取值（会让左右两侧打印成同一组数）。上表是修正后重跑的。*
+
+### 2C.7 关键诊断：策略几乎**没有读取**新增的 3 维
+
+**权重层面**（`scripts/phase2b_weight_delta.py`，新增列 rms 对比原有行 rms）：
+
+| checkpoint | ‖Δθ‖/‖θ‖ | actor 首层新增 3 行 rms | 原有行 rms | 比值 |
+|---|---|---|---|---|
+| @100 | — | 6.6e-5 | 3.78e-2 | 0.002 |
+| @600 | 5.9e-3 | **1.8e-4** | 3.49e-2 | **0.005** |
+
+**动作层面**（`scripts/obs2421_sensitivity.py`：在真实回放状态上把单个观测维 +1（一个归一化单位），
+量确定性动作的平均变化；42 个旧维取中位数作参照，@200）：
+
+| 探针 | 3 个帧的敏感性（均值） | 相对旧维中位数 |
+|---|---|---|
+| 单个旧观测维 | 4.3e-2 | 1.00 |
+| `dx_local` | 1.06e-4 | 0.25 % |
+| `dy_local` | 2.3e-4 | 0.55 % |
+| `dyaw` | 4.1e-5 | 0.10 % |
+| 三维同时 | 1.9e-4 | **0.45 %** |
+
+**结论：@200 的 5/8 改善不能归因于新反馈——策略基本没在用它。** 归因只能落在
+"200 次更新的普通权重漂移（‖Δθ‖/‖θ‖≈5.9e-3）+ 温和奖励/终止覆盖"上，而这条路径
+（Arm 3 @600 同样是 5/8、但侧偏 1.33–1.70 m）无法稳定越过 6/8。
+
+零初始化输入通道要用起来，其权重必须从 0 长到 ~3.5e-2（原来行的量级），即 **~200 倍**；
+600 次更新只走到 0.5 %。**在 3e-5 常数 LR、Muon 归一化更新、2.46 M transitions 的预算下，
+安装一条新的输入通道本身就不在可达范围内**，这与"奖励权重改动无效"是同一类功率问题。
+
+## Gate 2C 判定：**未通过（情况 3，按预设止损）**
+
+- 三个检查点全部 < 6/8（5/8、3/8、0/8），且 @400 起再次出现**后退出走**（前进 −0.64 / −0.81 m，航向 137–180°），
+  说明这条奖励/终止设置仍然不稳定，与本轮是否加了 3 维反馈无关（Arm 3 在同样预算下也是 @600 崩坏）。
+- 唯一实质改善：**侧偏与航向**。走完回合侧偏从 0.57 m 降到 0.27–0.41 m、航向从 46–67° 降到 37–61°，
+  机制量（横向质心速度）也从单向正转成负并出现反向；但这条改善出现在策略**没有使用新观测**的情况下，
+  因此它是"温和奖励 + 权重漂移"的产物，不是闭环反馈的证据。
+- 右膝承重期反而略差（21.03° vs 冻结 19.14°，目标 15–18°），最伸直时刻无改善（0.78 s）。
+- 按 §2C 预设的止损规则：**不再加预算、不再调奖励、不跑 SEED=1**。
+
+### 下一步（需要你决策，本轮不执行）
+
+1. **要让 3 维反馈真正生效，必须让它"不必从零长出权重"**：把新增列的初始化改成小但非零
+   （例如与其他输入行同分布、按 1e-2 缩放），或在扩维后先做一段只训练首层的预热；
+   当前 0 初始化 + 3e-5 LR + 600 updates 的组合在结构上不可能用上它。
+2. **奖励/终止设置仍会后期崩坏**：@400 起出现转头倒退。若要继续，应先把"倒退"从奖励里显式排除
+   （例如对 `root` 前进方向与参考方向夹角设硬终止），再做预算加长，而不是继续加步数。
+3. 右膝跟踪需要在参考层再动（`BWA6_knee80` 承重期幅度仅 13.69°，患者 16.6°/0.47 s），
+   这与策略层无关，是上一轮已确认的结论。
+
+---
+
+## 交付索引（Phase 2C 追加）
+
+- 补丁：`patches/0002-obs-local-root-xy-yaw-feedback.patch`、`patches/apply_root_xy_yaw_feedback.sh`
+- 扩维与自检：`scripts/expand_ckpt_obs.py`（→ `runs/finetune/ckpt_12500_obs2421/checkpoint_12500`）、
+  `scripts/obs2421_gate0.py`（报告 `runs/gate0_obs2421/report.json`）
+- 新通道利用度：`scripts/phase2b_weight_delta.py`、`scripts/obs2421_sensitivity.py`
+  （`runs/obs2421/sensitivity_at199.json`）
+- 训练：`runs/finetune/obs2421_a_32x64_600u/`（峰值显存 7075 MiB，33:48）
+- 评估：`runs/obs2421/at{199,399,599}/`、门槛 `runs/obs2421/gate_{199,399,599}/`
+- 逐种子表：`reports/phase2b_perseed.csv`（含 obs2421_200/400/600）；
+  `reports/obs2421_perseed_at200.csv`（@200 明细）
+- 图：`reports/figures/obs2421_arms_overview.png`（存活 + 侧偏）、`reports/figures/obs2421_at200_knee.png`
+- 机制复核：`runs/obs2421/capture_at199/`（3 s × 8 种子，2421 维）

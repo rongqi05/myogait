@@ -3,23 +3,29 @@
 Observation layout was resolved empirically (finite differences on the live env, not by guessing):
 
     base (1949 dims, identical for both arms)
-      [0,5)        q_free          (FreeJointPosNoXY: local quat 4 + joint angles, no world x,y)
+      [0,5)        q_free          (FreeJointPosNoXY: root z + quat xyzw, no world x,y)
       [5,87)       q_all_pos (82)
-      [87,93)      dq_free (6: world linear 3 + angular 3)
+      [87,93)      dq_free (6: world linear xyz + angular xyz -- world, not body frame)
       [93,175)     dq_all_vel (82)
       [175,1945)   5 x 354 muscle observations
       [1945,1949)  4 touch sensors
     GoalTrajMimic (469 dims)
-      [1949,1997)  site rpos    (16 sites x 3, relative to and expressed in the pelvis_mimic site frame)
+      [1949,1997)  site rpos    (16 sites x 3, WORLD-frame offset p_site - p_pelvis_mimic;
+                                  verified to 0.000000 against mj_forward, so the three
+                                  components are world x/y/z, NOT body forward/lateral/up)
       [1997,2093)  site rangles (16 x 3 rotvec)
       [2093,2141)  site rvel    (16 x 3)
       [2141,2417)  trajectory goal (current ref rpos 48 + 4 lookahead x (3 + 6 + 48))
       [2417]       motion phase
 
-Evidence: perturbing knee_angle_r by +0.1 rad changes only rpos dims 1991-1996 (sites 14,15 =
+Evidence: perturbing knee_angle_r by +0.1 rad changes only rpos dims 1991-1996 (sites 15,16 =
 right_ankle/right_toes; the knee site sits on the hinge axis and does not move) plus rangles/rvel of
 the distal sites; perturbing dq_free x/y changes dims 87/88; nothing past 2141 reacts to sim state,
 confirming the goal block is open-loop reference data.
+
+Frame caveat that matters for interpretation: the clip starts with the body yawed 1.331 rad (76 deg),
+so a *world* y component is predominantly along-track and a world x component is predominantly
+lateral.  Never label dims 87-89 or 1988-1990 as "lateral" without rotating into the body frame.
 
 Usage: PYTHONPATH=external/MuscleMimic:scripts .venv/bin/python scripts/phase1_obs_norm.py
 """
