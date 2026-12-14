@@ -960,3 +960,11 @@ Phase 2C @200 为 21.03°，目标 15–18°）；最伸直 **0.735 s**（冻结
 - 右膝 / 机制：`runs/arm2a/analysis_at399/`、`runs/arm2a/capture_at399/`
 - 逐种子表：`reports/phase2b_perseed.csv`（18 个臂 × 8 种子）、`reports/phase2d_arm2a_perseed.csv`
 - 图：`reports/figures/phase2d_arms_overview.png`、`reports/figures/phase2d_arm2a_at400_knee.png`
+
+### 环境与合规复核（Phase 2D 结束）
+
+- 主仓 `4ab7371`（工作区干净）；`external/MuscleMimic` 仍为 `47b653d` + 仅 `patches/0002`（`git status` 只有该补丁的 2 个文件）。
+- `Arm 1A` checkpoint 配置 `enable_root_xy_yaw_feedback=false`（**2418 维**），
+  `Arm 2A` 为 `true`（**2421 维**）；两者都用 `clone` 前的同一份 `conf_fullbody.yaml` 语义。
+- 参考文件未改动：`verify_reference_loading.py` 全部通过（`BWA6` / `BWA6_knee80` sha256 与 ROM 一致）。
+- 峰值显存：Arm 1A 6747 MiB、Arm 2A 6747 MiB（均 < 7.5 GiB）；已删除 `runs/finetune/smoke_obs2421`（冒烟测试产物）。
