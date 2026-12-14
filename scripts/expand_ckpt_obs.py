@@ -10,14 +10,15 @@ columns and the observation normaliser must grow three entries.
 
 Design of the expansion (keeps the starting policy bit-identical):
 
-* new input columns are exactly 0.0, so with the new dims normalised to their
-  own z-score the initial action distribution is unchanged only if those z-scores
-  are 0 too -- they are not, so this is *not* an identity mapping.  What is
-  guaranteed is that every pre-existing weight is preserved bit for bit and the
-  three new inputs contribute nothing but a bias-free linear read-out that
-  training has to learn from scratch.  Gate 0 verifies the stronger statement:
-  with all three new inputs pinned to 0 the rollout is bit-identical to the
-  frozen checkpoint.
+* new input columns are 0.0 by default.  That makes the expansion an exact
+  identity (Gate 0 verifies the rollout is bit-identical to the frozen
+  checkpoint), but it also means the channel has to grow from zero: with Muon
+  and lr 3e-5 the three rows only reached 0.5 % of the original rows' rms after
+  600 updates, and the policy's action sensitivity to them was 0.45 % of a
+  typical old dim's.  ``--init_scale`` therefore seeds the three rows with
+  Gaussian noise of that rms (e.g. 3.5e-3 = 10 % of the typical row), which makes
+  the channel live from step 0 at the cost of the exact-identity property; use
+  ``scripts/obs2421_sensitivity.py`` to check how live it is before training.
 * ``run_stats`` var for the new dims is seeded positive (0.25^2, 0.25^2, 0.35^2)
   so the first normalisation never divides by ~0.  The checkpoint's ``count`` is
   huge, so Welford updates leave those values essentially frozen for the whole
@@ -65,16 +66,29 @@ def expand_leaf(x, old_dim: int, new_dim: int):
     return jnp.asarray(out)
 
 
-def expand_tree(tree, path="", report=None):
+def expand_tree(tree, path="", report=None, init_scale=0.0, rng=None, is_param=None):
+    """Pad 2418-long axes with 3 entries.  ``is_param`` gates the random init so
+    that only *model parameters* get a nonzero seed, never optimiser buffers."""
     if isinstance(tree, dict):
-        return {k: expand_tree(v, f"{path}/{k}", report) for k, v in tree.items()}
+        return {k: expand_tree(v, f"{path}/{k}", report, init_scale, rng, is_param)
+                for k, v in tree.items()}
     if isinstance(tree, (list, tuple)):
-        return type(tree)(expand_tree(v, f"{path}[{i}]", report) for i, v in enumerate(tree))
+        return type(tree)(expand_tree(v, f"{path}[{i}]", report, init_scale, rng, is_param)
+                          for i, v in enumerate(tree))
     arr = np.asarray(tree)
     if arr.ndim and OLD_DIM in arr.shape:
         if report is not None:
             report.append((path, tuple(arr.shape)))
-        return expand_leaf(tree, OLD_DIM, NEW_DIM)
+        out = expand_leaf(tree, OLD_DIM, NEW_DIM)
+        if init_scale > 0 and is_param and path.endswith("kernel"):
+            pad = np.asarray(out, float)
+            axis = arr.shape.index(OLD_DIM)
+            noise = rng.normal(0.0, init_scale, size=np.asarray(pad).shape)
+            idx = [slice(None)] * arr.ndim
+            idx[axis] = slice(OLD_DIM, NEW_DIM)
+            pad[tuple(idx)] = noise[tuple(idx)]
+            return jnp.asarray(pad.astype(np.asarray(out).dtype))
+        return out
     return tree
 
 
@@ -83,6 +97,9 @@ def main() -> int:
     ap.add_argument("--src", default="artifacts/checkpoints/checkpoint_12500")
     ap.add_argument("--out_dir", default="runs/finetune/ckpt_12500_obs2421")
     ap.add_argument("--step", type=int, default=None, help="checkpoint step (defaults to source)")
+    ap.add_argument("--init_scale", type=float, default=0.0,
+                    help="rms of the Gaussian used for the three new input rows (0.0 = exact identity)")
+    ap.add_argument("--init_seed", type=int, default=0)
     args = ap.parse_args()
 
     from musclemimic.algorithms.common.checkpoint_manager import UnifiedCheckpointManager
@@ -93,7 +110,8 @@ def main() -> int:
 
     ts = agent_state.train_state
     report: list[tuple[str, tuple[int, ...]]] = []
-    params = expand_tree(ts.params, "", report)
+    rng = np.random.default_rng(args.init_seed)
+    params = expand_tree(ts.params, "", report, args.init_scale, rng, is_param=True)
     opt_state = expand_tree(ts.opt_state, "", report)
 
     run_stats = dict(ts.run_stats)
@@ -134,6 +152,8 @@ def main() -> int:
         "new_dim": NEW_DIM,
         "expanded_leaves": [{"path": n, "shape": list(s)} for n, s in report],
         "extra_var": list(EXTRA_VAR),
+        "init_scale": args.init_scale,
+        "init_seed": args.init_seed,
         "enable_root_xy_yaw_feedback": True,
     }
     (out_dir / "expand_summary.json").write_text(json.dumps(summary, indent=2))

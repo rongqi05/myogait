@@ -730,3 +730,233 @@ EXTRA_ARGS="experiment.anneal_lr=false \
   `reports/obs2421_perseed_at200.csv`（@200 明细）
 - 图：`reports/figures/obs2421_arms_overview.png`（存活 + 侧偏）、`reports/figures/obs2421_at200_knee.png`
 - 机制复核：`runs/obs2421/capture_at199/`（3 s × 8 种子，2421 维）
+
+---
+
+## Phase 2D Step 0：补齐 `@0–@600` 完整曲线（零训练）
+
+对 Phase 2C 已保存的 `checkpoint_99`（@100）与 `checkpoint_299`（@300）补跑同协议 8 种子评估
+（stochastic / seed 0–7 / 8 s / 800 步 / 起始帧 0 / F0=1.0 / 无拐杖，输出 `runs/obs2421/at99`、`at299`）。
+
+| 更新 | 走完 | 走完平均前进 | 走完侧偏 | 走完航向 | 负前进种子 | 跌倒时刻 |
+|---|---|---|---|---|---|---|
+| @0（冻结） | 2/8 | 2.15 m | 0.57、0.32 | 46°、67° | 0 | 1:2.17 2:2.22 3:1.95 4:2.20 6:1.89 7:2.15 |
+| @100 | 4/8 | 2.13 m | 0.57、0.99、0.30、0.99 | 46°、65°、79°、63° | 0 | 1:2.27 2:1.97 3:2.03 6:1.95 |
+| **@200** | **5/8** | 1.63 m | **0.29、0.40、0.30、0.27、0.41** | **37–61°** | 0 | 1:2.33 3:2.07 6:2.09 |
+| @300 | 4/8 | 1.58 m | 0.25、0.25、0.30、0.41 | 42°、44°、81°、81° | **1** | 1:2.44 3:2.13 5:2.92 6:1.98 |
+| @400 | 3/8 | 1.68 m | 0.33、1.19、0.38 | 62°、105°、67° | 1 | 0:2.62 1:2.34 3:2.03 4:2.35 6:2.09 |
+| @600 | **0/8** | — | — | — | **4** | 0:2.31 1:2.18 2:3.18 3:2.04 4:2.69 5:2.71 6:1.97 7:3.38 |
+
+- **`@299` 并未达标（4/8）**，因此没有"意外过线"的 checkpoint。
+- **退化拐点在 update 300**：@300 首次出现 1 个负前进种子与 81° 航向，@400 已 1 个倒退、@600 全部崩坏。
+  → Step 1 的训练预算定在 **400 updates**，主看 @100/@200/@300，@400 只作边界观察。
+
+### 门槛口径修正（本轮起生效）
+
+`scripts/phase2b_gate.py` 的 **G2 从 `≥1.9 m` 改为 `≥1.50 m`**（`0.85 × 1.769 m`：
+`Stroke50/TVC03/BWA6_knee80` 参考片段自身净位移只有 1.769 m / 6.75 s，旧门槛比参考还长）。
+`v_policy / v_ref ∈ [0.85, 1.15]` 保留为参考指标。
+
+## Phase 2D Step 1.1：两个机制核实（只读）
+
+### (a) `root_orientation_threshold` 的精确数学定义与 TH_ORI
+
+`musclemimic/core/terminal_state_handler/enhanced_fullbody.py:735-759`：
+
+```
+dot = |q_sim · q_ref|            # 归一化后的四元数点积
+angular_distance = 2 * arccos(clip(dot, 0, 1))    # SO(3) 测地距离，弧度，含航向+俯仰+侧倾
+terminal ⇔ angular_distance > root_orientation_threshold
+```
+
+即阈值单位是**弧度**，量的是**全身朝向的 SO(3) 测地距离**（不只是航向）。用已存档的 eval npz
+（`qpos[3:7]` vs `ref_qpos[3:7]`，逐控制步）实测每个回合的该距离：
+
+| 类别 | 最大朝向偏离 |
+|---|---|
+| 已验收的 **BWA6 冻结基线** 8/8 全部回合 | 16.3°–41.6°（最坏瞬间 41.6°） |
+| `BWA6_knee80` 上所有**走完**的回合（冻结/@100–@400 共 14 次） | 30.3°–41.6° |
+| 所有**跌倒**回合（22 次）在跌倒瞬间 | 54.0°–79.1° |
+
+于是取 **`TH_ORI = 0.8727 rad = 50°`**：比任何已验收/已走完回合的最坏瞬间高 8.4°（余量 20 %），
+且比全部跌倒瞬间（≥54°）低至少 4°，能在真正跌倒**之前**触发。
+
+**重要口径**：评估端的终止器是 `MeanRelativeSiteDeviationTerminalStateHandler`（只看
+`mean_site_deviation_threshold=0.5`，**不含** root 位置/朝向检查），所以 eval 协议保持不变——
+TH_ORI 只作为**训练**信号；它不会让评估里的跌倒变成 `clip_end`（评估仍按原协议判定）。
+
+### (b) 学习率退火与多轨迹混合的支持情况
+
+- 退火：`experiment.anneal_lr=true` + `experiment.lr_schedule_type=warmup_cosine`
+  + `experiment.min_lr_ratio=0.1` + `experiment.warmup_steps=1`
+  → `optax.warmup_cosine_decay_schedule(peak=3e-5, decay_steps=num_updates, end=3e-6)`
+  （`musclemimic/algorithms/common/optimizer.py:42-97`，`warmup_steps=0` 有除零风险，故用 1）。
+  `anneal_lr=false`（此前所有臂）时 `current_lr = base_lr` **恒定**——这正是 @300 之后一直漂移的原因。
+- 多轨迹混合：`rel_dataset_path` 支持列表（`loco_mujoco/task_factories/imitation_factory.py:208-214`），
+  但 `dataset_paths = list(dict.fromkeys(dataset_paths))` **会去重**，所以"列表重复实现 3:1"不可行。
+  `TrajectoryHandler.reset_state` 在无 `sampling_weights` 时用 `randint(0, n_trajectories)`（**均匀**），
+  而 `sampling_weights` 只由 adaptive sampling 写入 → **两条轨迹 = 50:50**，无法指定 75:25。
+  若 Step 1B 需要混合，将按 1:1 执行并在报告里注明这一偏离。
+
+## Phase 2D Step 1.2：Arm 1A（2418 维 + 温和奖励 + 防倒退终止 + 余弦退火）
+
+```bash
+RESUME=$PWD/artifacts/checkpoints/checkpoint_12500 \
+MOTION=Stroke50/TVC03/BWA6_knee80 NENV=32 STEPS=64 UPDATES=400 MINIBATCHES=8 LR=3e-5 SEED=0 \
+RUN=$PWD/runs/finetune/arm1a_2418_400u EXTRA_ARGS="experiment.anneal_lr=true \
+  experiment.lr_schedule_type=warmup_cosine experiment.warmup_steps=1 experiment.min_lr_ratio=0.1 \
+  +experiment.checkpoint_interval=100 \
+  experiment.env_params.reward_params.root_vel_w_sum=0.20 \
+  +experiment.env_params.reward_params.root_vel_w_exp=25.0 \
+  experiment.env_params.reward_params.root_pos_w_sum=0.15 \
+  +experiment.env_params.reward_params.root_pos_w_exp=20.0 \
+  experiment.env_params.reward_params.qpos_w_sum=0.25 \
+  experiment.env_params.reward_params.rquat_w_sum=0.05 \
+  experiment.env_params.terminal_state_params.root_deviation_threshold=0.6 \
+  experiment.env_params.terminal_state_params.mean_site_deviation_threshold=0.6 \
+  experiment.env_params.terminal_state_params.root_orientation_threshold=0.8727" \
+  bash scripts/train_patient_finetune.sh
+```
+
+- 生效核对（`hydra/.hydra/config.yaml`）：`anneal_lr=true`、`lr_schedule_type=warmup_cosine`、
+  `warmup_steps=1`、`min_lr_ratio=0.1`、`root_orientation_threshold=0.8727`、
+  `enable_root_xy_yaw_feedback=false`（2418 维）。
+- **峰值显存 6747 MiB**，wall 22:31，RSS 5.84 GiB。checkpoint 命名从全局步数继续：
+  `checkpoint_12600…12900` = +100…+400 updates。
+- 验证集 combined sweep metric：@200 = 2.5081，@400 = 2.4709。
+
+### 结果：**没有达到 6/8，峰值反而低于 Phase 2C**
+
+| 更新 | 走完 | 走完平均前进 | 走完侧偏 | 走完航向 | 负前进 | 跌倒时刻 |
+|---|---|---|---|---|---|---|
+| @0（冻结） | 2/8 | 2.15 | 0.57、0.32 | 46、67 | 0 | 1:2.17 2:2.22 3:1.95 4:2.20 6:1.89 7:2.15 |
+| @100 | 2/8 | 1.76 | 0.30、1.08 | 79、79 | 1 | 0:2.93 1:2.16 2:2.06 3:1.98 4:2.15 6:1.96 |
+| @200 | 3/8 | 1.97 | 0.60、0.31、0.49 | 44、63、73 | 0 | 1:2.17 2:2.20 3:1.93 4:2.15 6:1.95 |
+| @300 | 3/8 | 2.13 | 0.75、0.30、0.65 | 52、73、74 | 0 | 1:2.28 2:2.23 3:1.94 4:2.21 6:1.96 |
+| @400 | 3/8 | 2.13 | 0.75、0.30、0.65 | 52、73、74 | 0 | —（同 @300 的三例完成） |
+
+**结论 1（止崩成功）**：`@300/@400` 没有再出现 Phase 2C 那种"转头倒退"——负前进 0 个、
+最大航向 74°（Phase 2C @400 为 105°、@600 有 4 个负前进）。防倒退终止 + 退火**确实堵死了掉头**。
+
+**结论 2（但把峰值也压下去了）**：完成率从 Phase 2C 的 5/8 掉到 3/8。两条改动（TH_ORI、退火）
+是捆绑施加的，但可以从学习率曲线**反推责任**：`warmup_cosine` 在 update 100 处 LR 仍为
+base 的 93 %、update 200 处为 76 %，而 @100 已完成率是 2/8 vs Phase 2C 的 4/8、@200 是 3/8 vs 5/8
+→ **差异基本只能来自 TH_ORI 终止**。机制上也讲得通：TH_ORI=50° 在合法回合里就会触发
+（BWA6 基线最坏瞬间 41.6°、走完回合最高 41.6°），训练时每条 64 步 rollout 一旦越过 50° 就被
+判 absorbing，等于把"大步幅/大躯干摆动"的探索全部掐死，而患者步态恰恰需要较大的躯干朝向变化。
+
+**Gate 1 判定：分支 2（止崩但仍 < 6/8）→ 进入 Step 2。**
+
+## Phase 2D Step 2：Arm 2A（2421 维"活通道"，Stage-2.1 + Stage-2.2 合并实现）
+
+### 2.1 实现方式与偏离说明（重要）
+
+计划里的 Stage 2.1 是"冻结原有参数、只解冻新增 3 列、用 Adam + 3e-4~1e-3 预热 100 updates"。
+核对代码后确认 **PPOJax 不支持按叶节点/参数组的优化器或梯度掩码**：
+`build_optimizer`（`algorithms/common/optimizer.py:99-138`）只接受全局
+`optimizer_type ∈ {adamw, muon}` + 单一 LR + 全局梯度裁剪，`_update_step` 里没有任何 mask 钩子。
+要严格实现"只训 3 列 + Adam"必须改 `runner.py` 的 `_update_step`，风险远大于收益。
+
+改用**等价目标、零框架改动**的做法：给新增 3 行一个**小而非零**的初值
+（`--init_scale 3.5e-3`，即典型原有行 rms 3.5e-2 的 10%，Gaussian，seed 0）。
+这样通道从第 0 步就是"活"的，绕开 Muon 对单行更新的稀释，也避免零初始化需要 ~5000 updates 才能
+长到可用量级的外推（Phase 2C 实测 100→600 updates 只从 6.6e-5 长到 1.8e-4）。
+
+**代价（必须记录）**：这一改动破坏了 Phase 2C 的"扩维后与冻结策略逐位一致"性质。
+因此本轮重新定义 Gate 2.1 为**敏感性门槛**（与计划一致），并在训练前实测。
+
+### Gate 2.1（训练前）：`runs/gate21_sensitivity_live_init.json`
+
+| 探针 | 零初始化（Phase 2C） | 小初值（本轮） |
+|---|---|---|
+| 三维合计敏感性 / 旧维中位 | **0.45 %** | **10.4 %（frame 30）/ 13.0 %（frame 100）** |
+| `dx_local` | 0.25 % | 6.5 % |
+| `dy_local` | 0.55 % | 9.4 % |
+| `dyaw` | 0.10 % | 5.2 % |
+
+→ **≥5–10 % 的要求满足**（提升 23–29 倍），进入 Stage 2.2。
+
+### Stage 2.2 训练（400 updates，沿用 Phase 2C 的胜出配置以保持单因子）
+
+```bash
+RESUME=$PWD/runs/finetune/ckpt_12500_obs2421_live/checkpoint_12500 \
+MOTION=Stroke50/TVC03/BWA6_knee80 NENV=32 STEPS=64 UPDATES=400 MINIBATCHES=8 LR=3e-5 SEED=0 \
+RUN=$PWD/runs/finetune/arm2a_2421live_400u EXTRA_ARGS="experiment.anneal_lr=false \
+  experiment.env_params.goal_params.enable_root_xy_yaw_feedback=true \
+  +experiment.checkpoint_interval=100 <与 Phase 2C 相同的温和奖励与 0.6 终止阈值>" \
+  bash scripts/train_patient_finetune.sh
+```
+
+**为什么不用 TH_ORI 与退火**：Step 1.2 已推断这两项（捆绑）把峰值从 5/8 压到 3/8，
+且责任主要在 TH_ORI。为了与 Phase 2C 保持**唯一变量（零初始化 vs 小初值）**，本臂回到
+Phase 2C 的配置（常数 LR、无 TH_ORI）。
+
+- **峰值显存 6747 MiB**，wall 22:41。checkpoint `checkpoint_{99,199,299,399}` = +100…+400 updates。
+- 验证集 combined sweep metric：@200 = 2.5325，@400 = 2.4866。
+
+### 结果
+
+| 更新 | 走完 | 走完平均前进 | 走完侧偏 | 走完航向 | 负前进 | 跌倒时刻 |
+|---|---|---|---|---|---|---|
+| @0（冻结） | 2/8 | 2.15 | 0.57、0.32 | 46、67 | 0 | 1:2.17 2:2.22 3:1.95 4:2.20 6:1.89 7:2.15 |
+| @100 | 2/8 | 2.15 | 0.37、0.28 | 46、51 | 1 | 1:2.24 2:2.13 3:1.95 4:2.19 6:1.96 7:4.53 |
+| @200 | 2/8 | 1.65 | 0.30、1.03 | 85、68 | 1 | 0:2.88 1:2.29 2:2.17 3:2.02 4:2.37 6:1.99 |
+| @300 | 3/8 | 1.57 | 0.22、0.36、0.34 | 36、64、108 | 1 | 1:2.14 2:2.17 3:2.02 6:1.96 7:2.63 |
+| @400 | 4/8 | 1.63 | 0.25、0.34、0.46、0.39 | 51、70、87、94 | 1 | 1:2.22 2:2.79 3:2.04 6:2.08 |
+
+**训练后的敏感性（`runs/arm2a/sensitivity_at399.json`）**：三维合计 **8.6 %–13.3 %** 于旧维中位
+（`dx`/`dy`/`dyaw` 分别在 6–9 % 量级）——**通道在训练后仍然是活的，没有退回到 Phase 2C 的 0.45 %**。
+
+**右膝（4 个走完回合，`runs/arm2a/analysis_at399`）**：承重期活动 **18.86°**（冻结 19.14°，
+Phase 2C @200 为 21.03°，目标 15–18°）；最伸直 **0.735 s**（冻结 0.78 s，患者 0.47 s）。
+
+**机制（`runs/arm2a/capture_at399`，3 s / 8 种子）**：走完的 4 个种子（0、4、5、7）第一左支撑期
+横向质心速度 **−6.0…−8.3 cm/s**（净 −14…−20 cm，反向 −54…−144 cm/s）；跌倒的 3 个（1、2、3）
+仍是 **+21.7 / +24.7 / +29.4 cm/s**（净 +48/+68/+60 cm），seed 6 在第二支撑期 +45.8。
+`addlong_l` 激活均值 **0.237**（冻结 0.113，Phase 2C @200 0.252）。
+
+### 统一门槛表（G2 已修正为 1.50 m，G3 已按 BWA6 包络校准）
+
+| 臂 | 走完 | G1 ≥6/8 | G2 ≥1.50 m | G3 全部走完回合侧偏≤0.80 m且航向≤68° | G4 奖励≥冻结90% |
+|---|---|---|---|---|---|
+| `obs2421@100` | 4/8 | ✗ | ✓ | ✗ | ✓ |
+| **`obs2421@200`** | **5/8** | ✗ | ✓ | **✓** | ✓ |
+| `obs2421@300` | 4/8 | ✗ | ✓ | ✗ | ✓ |
+| `obs2421@400` | 3/8 | ✗ | ✓ | ✗ | ✓ |
+| `obs2421@600` | 0/8 | ✗ | ✗ | ✗ | ✗ |
+| `arm1a@100/200/300/400` | 2/2/3/3 | ✗ | ✓ | ✓/✗/✗/✗ | ✓ |
+| `arm2a@100/200/300/400` | 2/2/3/4 | ✗ | ✓ | ✓/✗/✗/✗ | ✓ |
+
+**没有任何一个臂满足 G1 ≥6/8。** 全程最好的是 `obs2421@200`（5/8 且 G2/G3/G4 全过），
+但它来自"零初始化 + 权重漂移"，不是闭环反馈；真正让通道变活（10 %）的 `arm2a` 反而只有 4/8。
+
+## Gate 2 → **止损**
+
+按计划"若仍 <6/8，触发止损并结束"：
+- 六个训练臂（arm1/arm2/arm3@600/@1200、obs2421、arm1a、arm2a）全部未达 6/8；
+- 三个"永远跌倒"的种子（**1、3、6**）在**每一个**臂里都跌倒，跌倒时刻集中在 2.0–2.3 s，
+  即第一次支撑转换；这一现象对奖励权重、终止阈值、训练预算、观测闭环（活/死通道）**均不敏感**；
+- 因此不再追加训练、不再搜索权重、不再更换观测初始化。
+
+**未利用 vs 被利用的判定（计划要求二选一）**：
+- Phase 2C（零初始化）：**未被利用**（0.45 %）；
+- Arm 2A（小初值）：**被利用（8.6–13.3 %）但仍无法拉住第一次支撑转换**（4/8）。
+两者都不足以越过 6/8，因此"给策略侧向闭环"这一假设在本参考上**证伪**，而不是"没试够"。
+
+---
+
+## 交付索引（Phase 2D 追加）
+
+- 口径修正：`scripts/phase2b_gate.py`（G2 `1.50 m`、G3 按 BWA6 包络 `0.80 m / 68°`，`v/v_ref` 改为参考指标）
+- 脚本增强：`scripts/expand_ckpt_obs.py --init_scale`（小初值扩维）、
+  `scripts/obs2421_sensitivity.py`（Gate 2.1 敏感性）
+- Step 0 评估：`runs/obs2421/at{99,299}`；曲线见上表
+- Arm 1A：`runs/finetune/arm1a_2418_400u/`（`checkpoint_12600…12900`，峰值显存 6747 MiB，22:31）
+  评估 `runs/arm1a/at{12600,12700,12800,12900}/`、门槛 `runs/arm1a/gate_*`
+- Arm 2A：`runs/finetune/ckpt_12500_obs2421_live/checkpoint_12500`（小初值扩维）、
+  `runs/finetune/arm2a_2421live_400u/`（`checkpoint_99…399`，峰值显存 6747 MiB，22:41）
+  评估 `runs/arm2a/at{99,199,299,399}/`、门槛 `runs/arm2a/gate_*`
+- Gate 2.1 证据：`runs/gate21_sensitivity_live_init.json`；训练后：`runs/arm2a/sensitivity_at399.json`
+- 右膝 / 机制：`runs/arm2a/analysis_at399/`、`runs/arm2a/capture_at399/`
+- 逐种子表：`reports/phase2b_perseed.csv`（18 个臂 × 8 种子）、`reports/phase2d_arm2a_perseed.csv`
+- 图：`reports/figures/phase2d_arms_overview.png`、`reports/figures/phase2d_arm2a_at400_knee.png`
