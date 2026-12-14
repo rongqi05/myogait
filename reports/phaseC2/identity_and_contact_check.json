@@ -1,0 +1,96 @@
+{
+  "step1_gate": "Phase C2 Step 1 (4 bug fixes)",
+  "git_head": "048cfda",
+  "gate1_identity_bit_exact": {
+    "mode": "deterministic (base noise scale 0)",
+    "steps": 120,
+    "max_abs_qpos": 0.0,
+    "max_abs_qvel": 0.0,
+    "max_abs_ctrl": 0.0,
+    "max_abs_act": 0.0,
+    "max_abs_residual": 0.0,
+    "beta_res": 0.1,
+    "pass": true,
+    "stochastic_max_abs_residual": 0.1681797057390213,
+    "stochastic_nonzero": true
+  },
+  "gate2_contact_features": {
+    "frames": 675,
+    "w_L": {
+      "min": 0.0,
+      "max": 0.9999999995646052,
+      "p10": 0.0,
+      "p50": 0.7151246689633619,
+      "p90": 0.9999999988080215,
+      "mean": 0.6143428072394609
+    },
+    "w_R": {
+      "min": 0.0,
+      "max": 0.9999999993063415,
+      "p10": 0.0,
+      "p50": 0.2848753296154486,
+      "p90": 0.9999999984999002,
+      "mean": 0.3856571913435006
+    },
+    "fz_L_N": {
+      "min": 0.0,
+      "max": 2296.7657605510813
+    },
+    "fz_R_N": {
+      "min": 0.0,
+      "max": 1477.4121975930173
+    },
+    "airborne_fraction": 0.0,
+    "dominant_foot_alternations": 43,
+    "d_y_m": {
+      "min": -0.2963040769100189,
+      "max": 0.36904630064964294
+    },
+    "v_y_m_s": {
+      "min": -0.9346508383750916,
+      "max": 0.2827328145503998
+    },
+    "sum_when_loaded": 0.9999999985829614,
+    "pass": true
+  },
+  "gate3_ppo_step": {
+    "ratio_first_epoch": 1.0,
+    "ratio_ok": true,
+    "initial_pg_loss": -7.450580596923828e-09,
+    "initial_vf_loss": 0.3681902587413788,
+    "finite": true,
+    "actor_moved": 0.0002999979187734425,
+    "critic_moved": 0.0002999963180627674,
+    "loss_after": 0.1840951144695282,
+    "finite_after": true,
+    "std_min": 0.03998800367116928,
+    "std_max": 0.040011998265981674,
+    "std_in_bounds": true,
+    "pass": true
+  },
+  "smoke_trainer": {
+    "updates": 2,
+    "n_steps": 64,
+    "base_noise_scale": 0.0,
+    "f0_set": [
+      1.0
+    ],
+    "delta_rms": 0.0403,
+    "delta_clip_frac": 0.013,
+    "std_mean": 0.04,
+    "approx_kl": 0.01463,
+    "explained_var": 0.0004,
+    "wall_s": 3.5,
+    "note": "2-update CPU smoke of scripts/train_residual_ppo.py with the new API"
+  },
+  "smoke_eval": {
+    "seeds": [
+      0
+    ],
+    "seconds": 1.0,
+    "base_noise_scale": 0.0,
+    "base": "1/1",
+    "residual": "1/1"
+  },
+  "all_pass": true
+}

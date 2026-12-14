@@ -1,0 +1,15 @@
+{
+  "ratio_first_epoch": 1.0,
+  "ratio_ok": true,
+  "initial_pg_loss": -7.450580596923828e-09,
+  "initial_vf_loss": 0.3681902587413788,
+  "finite": true,
+  "actor_moved": 0.0002999979187734425,
+  "critic_moved": 0.0002999963180627674,
+  "loss_after": 0.1840951144695282,
+  "finite_after": true,
+  "std_min": 0.03998800367116928,
+  "std_max": 0.040011998265981674,
+  "std_in_bounds": true,
+  "pass": true
+}

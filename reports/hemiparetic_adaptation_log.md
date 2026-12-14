@@ -1191,3 +1191,72 @@ SMPL-H 拟合，本轮无法在预算内完成）：
 3. **Phase C2**：残差 RL 骨架已就绪并通过恒等 Gate，训练规模还太小；C1（全网 F0 课程）按路由 2 跳过。
 4. **下一步最值得做的一件事**：把 C2 的残差头在 MJX 上跑满 200–400 updates，
    用 `seeds 100..131` 对比"基础 25 %"与"残差 + F0∈[0.7,1]"，再决定是否接 C3 拐杖接口。
+
+## Phase C2 · Step 1：4 个核心 Bug 修复与 Gate 复核（零训练）
+
+基线 commit `048cfda`。本轮**没有**启动 MJX 训练（Step 2）与 32 种子评估（Step 3）。
+
+### Step 1.1 触地特征硬编码（`w_left=w_right=1.0` 假值）→ 真实足底接触力
+
+- `scripts/residual_policy.py` 删除 `features(..., w_left, w_right)` 的假常数参数；
+  新增 `foot_forces()` / `load_shares()`：从模型里 4 个 **touch sensor**（`l_foot` adr 320、
+  `l_toes` 321、`r_foot` 318、`r_toes` 319，dim 1）读左右足垂直反作用力，
+  $w_L = F_{z,L}/(F_{z,L}+F_{z,R}+10^{-6})$、$w_R$ 同理；$F_{z,L}+F_{z,R} < 5$ N 时双足悬空 → `(0, 0)`。
+- 支撑足选择：有荷载时取 `argmax(w)`，双足悬空时取更低的一侧（即将触地）。
+- 自检 `scripts/check_c2_features.py`（`reports/phaseC2/contact_feature_check.json`，1 条 8 s 轨迹 675 帧）：
+
+| 量 | min | p10 | p50 | p90 | max | mean |
+|---|---|---|---|---|---|---|
+| `w_L` | 0.000 | 0.000 | 0.715 | 1.000 | 1.000 | **0.614** |
+| `w_R` | 0.000 | 0.000 | 0.285 | 1.000 | 1.000 | **0.386** |
+
+  $F_{z,L}$ 峰值 2297 N、$F_{z,R}$ 峰值 1477 N；**主导足交替 43 次**；双足悬空占比 0.0；
+  有荷载时 $w_L+w_R = 1.000$。✅ 不再恒为 0.5。
+
+### Step 1.2 独立 Critic + 正确 GAE Bootstrap
+
+- `residual_policy.init_params` 增加独立 Critic MLP（同特征、256×128、末层零初始化，键 `cw1..cb3`），
+  由 `critic_value(params, phi)` 输出标量 $V(s)$；与 Actor 共享参数树但**无共享权重**。
+- 新模块 `scripts/residual_ppo.py`：`ppo_loss` = PPO clipped surrogate + **clipped value loss**
+  （`vf_coef=0.5`，`max((V-R)², (V_clip-R)²)`）+ `approx_kl` / `clip_frac` / `explained_var` / `ratio_mean`。
+- `train_residual_ppo.py` 移除 `values = 0.0` 占位：GAE 按 `gae(rewards, values, terminated, truncated_last)` 计算，
+  **`terminated`（跌倒终止）bootstrap 置 0**，**`truncated`（rollout 边界）用 $V(s_T)$ bootstrap**；
+  advantage 在 `ppo_loss` 内逐 minibatch 标准化；19 维特征经 `RunningNorm`（RunningMeanStd）归一化，
+  rollout 与 PPO 更新使用同一份归一化统计；回报不裁剪但由 `vf_loss` 约束。
+- **`ppo_step` 单测** `scripts/test_residual_ppo_step.py`（`reports/phaseC2/ppo_step_unit_test.json`）：
+  首轮 `ratio_mean = 1.0000`（≤1e-6 误差）✅，actor / critic 均更新（Δ ≈ 3e-4）✅，无 NaN ✅，
+  `std` 落在 `[0.01, 0.15]` 内 ✅。
+
+### Step 1.3 统一残差动作映射（rollout / PPO / eval 共用）
+
+- 唯一实现：`residual_mean(params, feat) = BETA_RES · tanh(mlp_out)`（`BETA_RES = 0.10`，
+  全部脚本可传 `--beta_res`）；下发动作为
+  `u = clip(u_base + clip(δ, -BETA_RES, BETA_RES), -1, 1)`（`apply_residual`）。
+- 采样在**无界残差空间** $\delta \sim \mathcal{N}(\mu, \sigma^2)$，`log_prob` 用精确高斯
+  （`gaussian_logp`），因此首轮 ratio 恒为 1；训练日志记录 `delta_clip_frac`。
+- `residual_ppo.action_from_base` / `train_residual_ppo.py` / `eval_residual.py`
+  三处均调用同一函数，不再出现"rollout 无 tanh、eval 另写一份"的偏差。
+
+### Step 1.4 探索噪声尺度与 `base_noise_scale`
+
+- `STD_INIT` 0.35 → **0.04**（`log_std_init = log(0.04)`），`residual_std()` 把 `std` 夹在
+  `[0.01, 0.15]`（`STD_MIN/STD_MAX`）。
+- `train_residual_ppo.py` 与 `eval_residual.py` 均新增 `--base_noise_scale`
+  （训练默认 `0.0` = 确定性基座；`1.0` = 原采样基座，用于对照），经
+  `eval_walk.make_policy_fn(..., noise_scale=β_base)` 实现。
+
+### Step 1.5 Step-1 Gate 结果（`reports/phaseC2/identity_and_contact_check.json`）
+
+| Gate | 判据 | 实测 | 结果 |
+|---|---|---|---|
+| G-1 恒等 | 零初始化残差、确定性、120 步，`max$\vert\Delta\vert$ = 0.0 | `qpos/qvel/ctrl/act/residual` 全部 **0.0**（随机模式下 residual 最大 0.168，非退化） | ✅ |
+| G-2 触地特征 | `w_L, w_R` 在 [0,1] 内真实交替 | 均值 0.614 / 0.386，43 次交替，悬空 0.0 | ✅ |
+| G-3 `ppo_step` | 首轮 `ratio = 1.0 ± 1e-6`、双头反传无 NaN | ratio 1.0000，actor/critic 均移动，finite | ✅ |
+
+额外端到端烟雾（CPU、2 updates、`n_steps=64`、`--base_noise_scale 0.0`）：
+`delta_rms = 0.0403`（≈ `STD_INIT`）、`delta_clip_frac = 0.013`、`std_mean = 0.0400`、
+`approx_kl = 0.0146`、`explained_var = 0.0004`（零初始化 Critic 正常）、耗时 3.5 s /
+2 updates（不含 JAX 启动）；`eval_residual.py` 同参数 1 种子 1 s 双分支均可跑通。
+
+**结论**：Step 1 的 4 项修复与 3 个 Gate 全部通过；Step 2（MJX 迁移）与 Step 3（32 种子 + Gate C2）
+尚未开始。

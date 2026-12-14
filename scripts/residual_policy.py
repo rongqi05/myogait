@@ -4,7 +4,9 @@
 The frozen base (``checkpoint_12500`` or a Phase B/C checkpoint) produces
 ``u_base = pi(s)``.  A small MLP adds a bounded correction
 
-    u = clip(u_base + beta_res * tanh(Delta_u(phi)), -1, 1)
+    delta   ~ N(mu(phi), sigma^2)             sampled in the unbounded residual space
+    mu(phi) = BETA_RES * tanh(mlp_out(phi))   the mean, bounded to [-BETA_RES, BETA_RES]
+    u       = clip(u_base + clip(delta, -BETA_RES, BETA_RES), -1, 1)
 
 with ``phi`` a compact, interpretable feature vector (not the 2418-dim policy
 observation):
@@ -13,13 +15,17 @@ observation):
     6-11   the same joints' velocities (rad/s)
     12     d_y   stance-foot lateral offset of the whole-body COM (m, heading frame)
     13     v_y   its time derivative (m/s)
-    14-15  w_L, w_R  left / right foot vertical load share (sums to 1)
+    14-15  w_L, w_R  left / right foot vertical load share, from the four foot
+                     touch sensors (0, 0 while both feet are in the air)
     16-17  knee target error, right then left (rad, sim minus reference)
     18     alpha  leg-strength multiplier currently applied (F0 factor)
 
-The last layer is zero-initialised, so with ``beta_res`` > 0 the initial action
-is exactly ``u_base``: ``scripts/check_residual_identity.py`` proves that a
-120-step rollout with the residual is bit-identical to the base policy.
+The last actor layer is zero-initialised, so at initialisation ``mu == 0`` and
+``scripts/check_residual_identity.py`` proves a 120-step deterministic rollout is
+bit-identical to the base policy.
+
+A separate critic MLP (same features) and separate Adam optimiser live in the
+same parameter tree under the ``c`` prefix; they never touch the base policy.
 
 Why this exists: whole-network finetuning forgets (Phase B: TVC03 5/8 -> 0/8)
 and Muon dilutes a newly added input channel (Phase 2C: 0.45 % sensitivity).
@@ -32,43 +38,83 @@ import numpy as np
 FEATURE_DIM = 19
 HIDDEN = (256, 128)
 BETA_RES = 0.10
+STD_INIT = 0.04
+STD_MIN = 0.01
+STD_MAX = 0.15
+TOUCH_SENSORS = ("l_foot", "l_toes", "r_foot", "r_toes")
+FLIGHT_FORCE_N = 5.0
 
 
-def init_params(key, hidden=HIDDEN, out_dim=354, feature_dim=FEATURE_DIM):
-    """LeCun-style init, with a zero last layer so the residual starts at 0."""
-    import jax.random as jr
+def _glorot(shape, key):
     import jax.numpy as jnp
+    import jax.random as jr
 
-    k1, k2, k3, k4 = jr.split(key, 4)
-    def glorot(shape, k):
-        lim = jnp.sqrt(6.0 / (shape[0] + shape[1]))
-        return jr.uniform(k, shape, minval=-lim, maxval=lim)
-    params = {
-        "w1": glorot((feature_dim, hidden[0]), k1), "b1": jnp.zeros(hidden[0]),
-        "w2": glorot((hidden[0], hidden[1]), k2), "b2": jnp.zeros(hidden[1]),
-        "w3": jnp.zeros((hidden[1], out_dim)), "b3": jnp.zeros(out_dim),  # zero-init head
-        "log_std": jnp.full((out_dim,), jnp.log(0.35)),
+    lim = jnp.sqrt(6.0 / (shape[0] + shape[1]))
+    return jr.uniform(key, shape, minval=-lim, maxval=lim)
+
+
+def init_params(key, hidden=HIDDEN, out_dim=354, feature_dim=FEATURE_DIM, std_init=STD_INIT):
+    """Actor + critic init.  Both heads' last layers are zero (residual == 0, V == 0)."""
+    import jax.numpy as jnp
+    import jax.random as jr
+
+    keys = jr.split(key, 8)
+    return {
+        # actor
+        "w1": _glorot((feature_dim, hidden[0]), keys[0]), "b1": jnp.zeros(hidden[0]),
+        "w2": _glorot((hidden[0], hidden[1]), keys[1]), "b2": jnp.zeros(hidden[1]),
+        "w3": jnp.zeros((hidden[1], out_dim)), "b3": jnp.zeros(out_dim),
+        "log_std": jnp.full((out_dim,), jnp.log(std_init)),
+        # critic (separate network, same features)
+        "cw1": _glorot((feature_dim, hidden[0]), keys[2]), "cb1": jnp.zeros(hidden[0]),
+        "cw2": _glorot((hidden[0], hidden[1]), keys[3]), "cb2": jnp.zeros(hidden[1]),
+        "cw3": jnp.zeros((hidden[1], 1)), "cb3": jnp.zeros(1),
     }
-    return params
 
 
-def residual(params, phi):
+def mlp_out(params, phi):
     import jax
     import jax.numpy as jnp
+
     x = jax.nn.relu(phi @ params["w1"] + params["b1"])
     x = jax.nn.relu(x @ params["w2"] + params["b2"])
-    return jnp.tanh(x @ params["w3"] + params["b3"])
+    return x @ params["w3"] + params["b3"]
 
 
-def combine(u_base, params, phi, beta_res: float = BETA_RES):
-    """Add the bounded residual to the base action.
+def residual_mean(params, feat, beta_res: float = BETA_RES):
+    """THE single definition of the residual mean; rollout, PPO and eval all use it."""
+    import jax.numpy as jnp
 
-    No clip here: the MuJoCo actuator already has ``ctrlrange = [-1, 1]`` and the
-    env clips, so clipping inside the wrapper would change the action even when
-    the residual is exactly zero (the sampled base action does exceed 1
-    sometimes) and would break the bit-identical Gate.
-    """
-    return u_base + beta_res * residual(params, phi)
+    return beta_res * jnp.tanh(mlp_out(params, feat))
+
+
+def residual_std(params):
+    """Exploration std of the *unbounded* residual, clipped to [STD_MIN, STD_MAX]."""
+    import jax.numpy as jnp
+
+    return jnp.clip(jnp.exp(params["log_std"]), STD_MIN, STD_MAX)
+
+
+def critic_value(params, feat):
+    import jax
+    import jax.numpy as jnp
+
+    x = jax.nn.relu(feat @ params["cw1"] + params["cb1"])
+    x = jax.nn.relu(x @ params["cw2"] + params["cb2"])
+    return (x @ params["cw3"] + params["cb3"])[..., 0]
+
+
+def apply_residual(u_base, delta, beta_res: float = BETA_RES):
+    """Bounded residual on top of the base action, then the actuator clip."""
+    import jax.numpy as jnp
+
+    return jnp.clip(u_base + jnp.clip(delta, -beta_res, beta_res), -1.0, 1.0)
+
+
+def gaussian_logp(delta, mu, std):
+    import jax.numpy as jnp
+
+    return -0.5 * jnp.sum(((delta - mu) / std) ** 2, axis=-1) - jnp.sum(jnp.log(std), axis=-1)
 
 
 # ---------------------------------------------------------------------------
@@ -79,7 +125,9 @@ JOINT_NAMES = ("knee_angle_l", "knee_angle_r", "hip_flexion_l", "hip_flexion_r",
 
 
 def feature_indices(model):
+    """Precompute the model indices the feature builder needs (once per model)."""
     import mujoco
+
     qadr, vadr = [], []
     for n in JOINT_NAMES:
         j = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, n)
@@ -87,45 +135,68 @@ def feature_indices(model):
         vadr.append(int(model.jnt_dofadr[j]))
     rk = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, "knee_angle_r")
     lk = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, "knee_angle_l")
+    sens = {}
+    for name in TOUCH_SENSORS:
+        sid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SENSOR, name)
+        if sid < 0:
+            raise RuntimeError(f"touch sensor {name} not found in the model")
+        sens[name] = int(model.sensor_adr[sid])
     return {
         "qadr": np.asarray(qadr), "vadr": np.asarray(vadr),
         "root_q": np.arange(0, 7), "root_v": np.arange(0, 6),
         "knee_r": int(model.jnt_qposadr[rk]), "knee_l": int(model.jnt_qposadr[lk]),
-        "com_body": 1,  # whole-body subtree root
+        "com_body": 1,
+        "sens": sens,
+        "sites": np.asarray([mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, f)
+                             for f in ("left_toes_mimic", "right_toes_mimic")]),
     }
 
 
-def features(model, data, idx, ref_knee_r: float, ref_knee_l: float,
-             w_left: float, w_right: float, alpha_f0: float, prev_vy: float = 0.0) -> np.ndarray:
-    """Build the 19-dim feature vector from the current MuJoCo state."""
-    import mujoco
+def foot_forces(model, data, idx):
+    """(Fz_left, Fz_right) in newtons from the four foot touch sensors."""
+    sd = np.asarray(data.sensordata, float)
+    s = idx["sens"]
+    fz_l = sd[s["l_foot"]] + sd[s["l_toes"]]
+    fz_r = sd[s["r_foot"]] + sd[s["r_toes"]]
+    return float(fz_l), float(fz_r)
 
+
+def load_shares(fz_left: float, fz_right: float):
+    """Continuous left/right load share; (0, 0) when both feet are off the ground."""
+    total = fz_left + fz_right
+    if total < FLIGHT_FORCE_N:
+        return 0.0, 0.0
+    return fz_left / (total + 1e-6), fz_right / (total + 1e-6)
+
+
+def features(model, data, idx, ref_knee_r: float, ref_knee_l: float, alpha_f0: float) -> np.ndarray:
+    """Build the 19-dim feature vector from the live MuJoCo state (no fake constants)."""
     q = np.asarray(data.qpos, float)
     v = np.asarray(data.qvel, float)
     angles = q[idx["qadr"]]
     vels = v[idx["vadr"]]
 
-    # heading frame: rotate the world offset into the body's yaw-only frame
-    quat = q[3:7]
-    w, x, y, z = quat
+    # heading frame: rotate world offsets into the body's yaw-only frame
+    w, x, y, z = q[3:7]
     yaw = np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
     c, s = np.cos(yaw), np.sin(yaw)
 
+    fz_l, fz_r = foot_forces(model, data, idx)
+    w_l, w_r = load_shares(fz_l, fz_r)
+
     com = np.asarray(data.subtree_com[idx["com_body"]], float)
-    # stance foot = the foot currently carrying more vertical load
-    foot_y = np.array([data.site_xpos[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, f)].copy()
-                       for f in ("left_toes_mimic", "right_toes_mimic")])
-    stance = 0 if w_left >= w_right else 1
-    d = com[:2] - foot_y[stance][:2]
+    feet = np.asarray([data.site_xpos[i] for i in idx["sites"]], float)  # (2,3) L, R
+    if w_l + w_r > 0.0:
+        stance = 0 if w_l >= w_r else 1
+    else:
+        # both feet airborne: the lower foot is the one about to take the load
+        stance = int(np.argmin(feet[:, 2]))
+    d = com[:2] - feet[stance][:2]
     d_y = -s * d[0] + c * d[1]
-    vy_world = v[1]
     v_y = -s * v[0] + c * v[1]
 
     dk_r = q[idx["knee_r"]] - ref_knee_r
     dk_l = q[idx["knee_l"]] - ref_knee_l
     return np.concatenate([
-        angles, vels,
-        [d_y, v_y],
-        [w_left / max(w_left + w_right, 1e-6), w_right / max(w_left + w_right, 1e-6)],
-        [dk_r, dk_l, alpha_f0],
+        angles, vels, [d_y, v_y], [w_l, w_r], [dk_r, dk_l, alpha_f0],
     ]).astype(np.float32)

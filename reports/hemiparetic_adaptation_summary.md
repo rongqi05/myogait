@@ -294,3 +294,16 @@ Actor+Critic 首层与 `RunningMeanStd` 同步扩维（新列零初始化，新�
 
 把 C2 残差头放到 MJX 上跑 200–400 updates（≈15 min GPU），在 **seeds 100..131** 上对比
 "基础 25 %"与"残差 + α∈[0.7,1]"，再决定是否进入 C3 拐杖接口。C1（全网 F0 课程）按路由 2 跳过。
+
+### 9.5 Phase C2 · Step 1：4 个 Bug 修复与 Gate（已完成，未训练）
+
+| Bug | 修复 | 验证 |
+|---|---|---|
+| 触地特征硬编码 1.0/1.0 | 4 个足底 touch sensor → $F_{z,L},F_{z,R}$ → $w_L,w_R$（悬空 5 N 阈值置 0） | `w_L` 均值 0.614 / `w_R` 0.386，43 次主导足交替，min 0 max 1 |
+| 无 Critic、`values=0.0` | 独立 Critic MLP（256×128，零初始化）+ clipped value loss（vf 0.5）+ terminated/truncated 分离的 GAE + RunningNorm 特征归一化 | `ppo_step` 单测：ratio 1.0000、双头反传、无 NaN |
+| rollout/eval 残差映射不一致 | 唯一 `residual_mean = β·tanh(mlp)`、`apply_residual = clip(u_b+clip(δ,±β),-1,1)`；无界空间精确高斯 log-prob；日志记 `delta_clip_frac` | 恒等 Gate：零残差 120 步 `max|Δ| = 0.0`（五项全 0） |
+| 探索 std 0.35 过大 | `std_init = 0.04`，训练期夹在 `[0.01, 0.15]`；新增 `--base_noise_scale`（训练默认 0.0） | 烟雾 2 updates：`delta_rms` 0.0403、`clip_frac` 0.013、`approx_kl` 0.0146 |
+
+Gate 汇总：`reports/phaseC2/identity_and_contact_check.json`（三项全 PASS）。
+下一步（未执行）：Step 2 MJX 并行采样 + 20-update 烟雾 → 正式 300 updates；Step 3 在 seeds 100..131 上对
+`TVC03_knee80 / TVC33 / TVC39(留出) / CMU α=0.70` 做 Gate C2 判定。

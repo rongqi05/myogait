@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Gate: with a zero-initialised residual head the action is exactly the base's.
 
-Runs the same 120 stochastic steps twice from the same seed -- once with the
-frozen base policy alone and once through the residual wrapper -- and asserts
-``qpos / qvel / ctrl / act`` agree bit for bit.  Any mismatch means the wrapper
-is not transparent and the residual head cannot be credited for later changes.
+Two rollouts from the same state: the frozen base policy alone and the base plus
+the residual head (whose actor reads 0 at init).  Both run **deterministically**
+(base noise scale 0) for 120 steps and must agree bit for bit on
+``qpos / qvel / ctrl / act`` -- otherwise the wrapper is not transparent and no
+later effect could be credited to the residual.
+
+Also checks the stochastic path: with a sampled residual the action differs, and
+the clip of the residual to +-BETA_RES never changes the first step (zero mean).
 
 Usage:
     PYTHONPATH=external/MuscleMimic:scripts .venv/bin/python scripts/check_residual_identity.py
@@ -12,6 +16,7 @@ Usage:
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import jax
@@ -20,20 +25,21 @@ import numpy as np
 
 from _env_builder import build_eval_bundle, env_data, env_model
 from eval_walk import make_policy_fn
-from residual_policy import BETA_RES, combine, feature_indices, features, init_params
+from residual_policy import (BETA_RES, apply_residual, feature_indices,
+                             features, init_params, residual_mean, residual_std)
 
 CHECKPOINT = "artifacts/checkpoints/checkpoint_12500"
 MOTION = "Stroke50/TVC03/BWA6_knee80"
 STEPS = 120
 
 
-def run(use_residual: bool, seed: int = 0):
+def run(use_residual: bool, seed: int = 0, deterministic: bool = True):
     bundle = build_eval_bundle(checkpoint_path=CHECKPOINT, motion_path=MOTION, horizon=4000)
     env = bundle.env
     model, data = env_model(env), env_data(env)
     idx = feature_indices(model)
     ts = bundle.agent_state.train_state
-    policy = make_policy_fn(bundle.agent_conf, deterministic=False)
+    policy = make_policy_fn(bundle.agent_conf, deterministic=deterministic)
     params = init_params(jax.random.key(0))
     rng = jax.random.key(seed)
     obs = env.reset()
@@ -41,17 +47,20 @@ def run(use_residual: bool, seed: int = 0):
     for _ in range(STEPS):
         rng, _rng = jax.random.split(rng)
         a, ts = policy(ts, obs, _rng)
-        a = np.asarray(a, float)
+        a = np.asarray(a, np.float32)
         if use_residual:
             ref = env.th.get_current_traj_data(env._additional_carry, np)
             phi = features(model, data, idx,
                            ref_knee_r=float(ref.qpos[idx["knee_r"]]),
-                           ref_knee_l=float(ref.qpos[idx["knee_l"]]),
-                           w_left=1.0, w_right=1.0, alpha_f0=1.0)
-            res = np.asarray(jax.jit(lambda p, x: combine(jnp.asarray(a, jnp.float32), p, x))(
-                params, jnp.asarray(phi)))
-            rec["res"].append(float(np.abs(res - a).max()))
-            a = res
+                           ref_knee_l=float(ref.qpos[idx["knee_l"]]), alpha_f0=1.0)
+            mu = np.asarray(residual_mean(params, jnp.asarray(phi)))
+            if deterministic:
+                delta = mu
+            else:
+                std = np.asarray(residual_std(params))
+                delta = mu + std * np.asarray(jax.random.normal(_rng, mu.shape, dtype=mu.dtype))
+            a = np.asarray(apply_residual(jnp.asarray(a), jnp.asarray(delta)))
+            rec["res"].append(float(np.abs(delta).max()))
         obs, _r, _ab, done, _info = env.step(np.atleast_2d(a))
         rec["qpos"].append(np.array(data.qpos, copy=True))
         rec["qvel"].append(np.array(data.qvel, copy=True))
@@ -63,10 +72,11 @@ def run(use_residual: bool, seed: int = 0):
 
 
 def main() -> int:
-    base = run(False)
-    with_res = run(True)
+    base = run(False, deterministic=True)
+    with_res = run(True, deterministic=True)
     n = min(len(base["qpos"]), len(with_res["qpos"]))
     report = {
+        "mode": "deterministic (base noise scale 0)",
         "steps": int(n),
         "max_abs_qpos": float(np.abs(base["qpos"][:n] - with_res["qpos"][:n]).max()),
         "max_abs_qvel": float(np.abs(base["qvel"][:n] - with_res["qvel"][:n]).max()),
@@ -77,8 +87,14 @@ def main() -> int:
     }
     report["pass"] = bool(max(report["max_abs_qpos"], report["max_abs_qvel"],
                               report["max_abs_ctrl"], report["max_abs_act"]) == 0.0)
+
+    # stochastic path must actually produce a non-zero residual
+    stoch = run(True, deterministic=False)
+    report["stochastic_max_abs_residual"] = float(np.max(stoch["res"]))
+    report["stochastic_nonzero"] = bool(report["stochastic_max_abs_residual"] > 0.0)
+
     print(json.dumps(report, indent=1))
-    out = Path("runs/phaseC/residual_identity.json")
+    out = Path("reports/phaseC2/identity_check.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=2))
     print("wrote", out)
@@ -86,4 +102,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())
