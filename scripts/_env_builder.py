@@ -124,6 +124,14 @@ def env_model(env: Any):
     raise RuntimeError("could not locate MjModel on environment")
 
 
+# Which actuator_* array element is the peak isometric force F0 of a MuJoCo
+# muscle actuator.  Established empirically, not assumed: scaling gainprm[:, 2]
+# by 0.7 scales the active force by exactly 0.700 at a=0.2/0.5/0.8 while
+# biasprm[:, 2] scales the passive force; gainprm[:, 0] leaves the force at
+# 1.0007 +- 0.003.  See scripts/check_f0_groups.py (the F0 gate).
+F0_GAINPRM_COL = 2
+F0_BIASPRM_COL = 2
+
 _MUSCLE_GROUPS_CACHE: dict | None = None
 
 
@@ -199,17 +207,32 @@ def muscle_groups(model) -> dict:
     return groups
 
 
-def scale_muscle_groups(model, **scales: float) -> dict:
-    """Scale F0 of specific anatomical muscle groups (see :func:`muscle_groups`).
+def scale_muscle_groups(model, scale_passive: bool = False, **scales: float) -> dict:
+    """Scale the peak isometric force F0 of specific anatomical muscle groups.
 
     ``scales`` maps a group name to a multiplier, e.g.
     ``scale_muscle_groups(model, left_lower=0.7, left_upper=0.7)``.  Groups not
     passed keep their original F0.  Each call works on a fresh model; applying a
     region scale and the legacy ``scale_muscle_f0`` to the same model would
     compose multiplicatively, so callers should use one mechanism per run.
-    """
-    import mujoco
 
+    Where F0 lives: for these ``gaintype="muscle"`` actuators MuJoCo splits the
+    force into an activation-proportional gain term and a passive bias term.
+    A direct probe (``scripts/check_f0_groups.py``) shows that multiplying
+    ``actuator_gainprm[i, 2]`` by 0.7 scales the *active* force by exactly 0.7
+    with the passive force unchanged, while ``actuator_biasprm[i, 2]`` does the
+    same for the *passive* force.  ``actuator_gainprm[i, 0]`` -- the element the
+    two scaling helpers used to touch -- multiplies the active force by
+    1.0007 +- 0.003, i.e. it is NOT F0 and all F0 experiments before
+    2026-12-14 were effectively no-ops.
+
+    Args:
+        model: MuJoCo model (modified in place).
+        scale_passive: if True also scale ``biasprm[:, 2]``, which scales the
+            passive force-length curve with F0.  Default False keeps the passive
+            mechanics independent of the weakness multiplier.
+        **scales: group name -> F0 multiplier.
+    """
     groups = muscle_groups(model)
     info: dict = {}
     for key, factor in scales.items():
@@ -217,20 +240,29 @@ def scale_muscle_groups(model, **scales: float) -> dict:
             continue
         g = groups[key]
         idx = np.asarray(g["indices"], dtype=int)
-        original = model.actuator_gainprm[idx, 0].copy()
-        model.actuator_gainprm[idx, 0] *= factor
-        info[key] = {
+        original = model.actuator_gainprm[idx, F0_GAINPRM_COL].copy()
+        assert np.all(original > 0), f"non-positive F0 in group {key}: {original[original <= 0]}"
+        model.actuator_gainprm[idx, F0_GAINPRM_COL] *= factor
+        entry = {
             "scale": float(factor),
             "count": int(len(idx)),
             "names": list(g["names"]),
             "indices": [int(i) for i in idx],
             "f0_original": [float(v) for v in original],
-            "f0_scaled": [float(v) for v in model.actuator_gainprm[idx, 0]],
+            "f0_scaled": [float(v) for v in model.actuator_gainprm[idx, F0_GAINPRM_COL]],
+            "scale_passive": bool(scale_passive),
         }
+        if scale_passive:
+            passive_original = model.actuator_biasprm[idx, F0_BIASPRM_COL].copy()
+            model.actuator_biasprm[idx, F0_BIASPRM_COL] *= factor
+            entry["f0_passive_original"] = [float(v) for v in passive_original]
+            entry["f0_passive_scaled"] = [float(v) for v in model.actuator_biasprm[idx, F0_BIASPRM_COL]]
+        info[key] = entry
     return {"groups_scaled": info}
 
 
-def scale_muscle_f0(model, left: float = 1.0, right: float = 1.0) -> dict:
+def scale_muscle_f0(model, left: float = 1.0, right: float = 1.0,
+                    scale_passive: bool = False) -> dict:
     """Legacy whole-side F0 scaling.
 
     Scales every actuator whose name ends in ``_l`` / ``_r``.  Because of the
@@ -238,25 +270,30 @@ def scale_muscle_f0(model, left: float = 1.0, right: float = 1.0) -> dict:
     **torso + leg** muscles of a side (105 + 40 = 145) and does **not** touch the
     32 arm muscles of either side (left-arm ``_left`` and right-arm no-suffix).
 
-    ``actuator_gainprm[i, 0]`` is the peak isometric force F0 of the MuJoCo
-    muscle actuator (``gaintype="muscle"``), so scaling it is the standard way to
-    model weakness.  Must be called after ``env_model`` and before the first
-    ``env.reset()`` so every subsequent ``mj_forward`` uses the scaled gains.
+    ``actuator_gainprm[i, 2]`` is the peak isometric force F0 of these
+    ``gaintype="muscle"`` actuators (see :func:`scale_muscle_groups` for the
+    probe that establishes this; ``gainprm[i, 0]`` is not F0).  Must be called
+    after ``env_model`` and before the first ``env.reset()`` so every subsequent
+    ``mj_forward`` uses the scaled gains.
     """
-    import mujoco
-
     names = [mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_ACTUATOR, i) for i in range(model.nu)]
     counts = {"left": 0, "right": 0}
     for i, name in enumerate(names):
+        factor = left if name.endswith("_l") else (right if name.endswith("_r") else 1.0)
+        if factor == 1.0:
+            continue
+        assert model.actuator_gainprm[i, F0_GAINPRM_COL] > 0, f"non-positive F0 for {name}"
+        model.actuator_gainprm[i, F0_GAINPRM_COL] *= factor
+        if scale_passive:
+            model.actuator_biasprm[i, F0_BIASPRM_COL] *= factor
         if name.endswith("_l"):
-            model.actuator_gainprm[i, 0] *= left
             counts["left"] += 1
-        elif name.endswith("_r"):
-            model.actuator_gainprm[i, 0] *= right
+        else:
             counts["right"] += 1
     return {
         "f0_left": left,
         "f0_right": right,
+        "scale_passive": bool(scale_passive),
         "muscles_scaled_left": counts["left"],
         "muscles_scaled_right": counts["right"],
         "note": "legacy: scales '_l'/'_r' = torso+leg only; arm muscles ('_left'/no-suffix) untouched",

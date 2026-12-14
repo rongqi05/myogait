@@ -34,7 +34,7 @@ FLOOR_NAME = "floor"
 FOOT_BODIES = ("calcn_l", "calcn_r", "toes_l", "toes_r")
 
 
-def make_policy(agent_conf):
+def make_policy(agent_conf, noise_scale: float = 1.0):
     import jax
     import jax.numpy as jnp
 
@@ -44,7 +44,11 @@ def make_policy(agent_conf):
             {"params": ts.params, "run_stats": ts.run_stats}, obs_b, mutable=["run_stats"]
         )
         pi, _ = y
-        a = pi.sample(seed=rng)
+        if noise_scale == 1.0:
+            a = pi.sample(seed=rng)
+        else:
+            noise = jax.random.normal(rng, shape=pi.mean().shape, dtype=pi.mean().dtype)
+            a = pi.mean() + noise_scale * pi.stddev() * noise
         if hasattr(a, "ndim") and a.ndim > 1 and a.shape[0] == 1:
             a = a[0]
         return a, ts.replace(run_stats=updates["run_stats"])
@@ -52,7 +56,7 @@ def make_policy(agent_conf):
     return jax.jit(_act)
 
 
-def rollout(bundle, seed: int, seconds: float):
+def rollout(bundle, seed: int, seconds: float, noise_scale: float = 1.0):
     """One episode at control rate; returns arrays plus the policy's own obs."""
     import jax
     import mujoco
@@ -61,7 +65,7 @@ def rollout(bundle, seed: int, seconds: float):
 
     env = bundle.env
     model, data = env_model(env), env_data(env)
-    policy = make_policy(bundle.agent_conf)
+    policy = make_policy(bundle.agent_conf, noise_scale)
     ts = bundle.agent_state.train_state
     rng = jax.random.key(seed)
     obs = env.reset()
@@ -239,6 +243,7 @@ def main() -> int:
     ap.add_argument("--checkpoint", default="artifacts/checkpoints/checkpoint_12500")
     ap.add_argument("--seconds", type=float, default=SECONDS)
     ap.add_argument("--out_root", default="runs/phase1")
+    ap.add_argument("--noise_scale", type=float, default=1.0)
     args = ap.parse_args()
 
     from _env_builder import build_eval_bundle
@@ -254,7 +259,7 @@ def main() -> int:
         np.savez_compressed(out / arm / "reference.npz", **geo)
         print(f"{arm}: reference geometry saved ({len(geo['t'])} frames)")
         for seed in args.seeds:
-            roll = rollout(bundle, seed, args.seconds)
+            roll = rollout(bundle, seed, args.seconds, args.noise_scale)
             sub = substep_replay(bundle, roll)
             end = "fall" if roll["done"][-1] else "window_end"
             np.savez_compressed(out / arm / f"seed{seed}.npz", **{f"c_{k}": v for k, v in roll.items()},

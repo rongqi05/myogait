@@ -1,0 +1,118 @@
+{
+  "groups": {
+    "left_upper": {
+      "count": 32,
+      "names": [
+        "DELT1_left",
+        "DELT2_left",
+        "DELT3_left",
+        "SUPSP_left",
+        "INFSP_left",
+        "SUBSC_left",
+        "TMIN_left",
+        "TMAJ_left",
+        "PECM1_left",
+        "PECM2_left",
+        "PECM3_left",
+        "LAT1_left",
+        "LAT2_left",
+        "LAT3_left",
+        "CORB_left",
+        "TRIlong_left",
+        "TRIlat_left",
+        "TRImed_left",
+        "ANC_left",
+        "SUP_left",
+        "BIClong_left",
+        "BICshort_left",
+        "BRA_left",
+        "BRD_left",
+        "ECRL_left",
+        "ECRB_left",
+        "ECU_left",
+        "FCR_left",
+        "FCU_left",
+        "PL_left",
+        "PT_left",
+        "PQ_left"
+      ]
+    },
+    "left_lower": {
+      "count": 40,
+      "names": [
+        "addbrev_l",
+        "addlong_l",
+        "addmagDist_l",
+        "addmagIsch_l",
+        "addmagMid_l",
+        "addmagProx_l",
+        "bflh_l",
+        "bfsh_l",
+        "edl_l",
+        "ehl_l",
+        "fdl_l",
+        "fhl_l",
+        "gaslat_l",
+        "gasmed_l",
+        "glmax1_l",
+        "glmax2_l",
+        "glmax3_l",
+        "glmed1_l",
+        "glmed2_l",
+        "glmed3_l",
+        "glmin1_l",
+        "glmin2_l",
+        "glmin3_l",
+        "grac_l",
+        "iliacus_l",
+        "perbrev_l",
+        "perlong_l",
+        "piri_l",
+        "psoas_l",
+        "recfem_l",
+        "sart_l",
+        "semimem_l",
+        "semiten_l",
+        "soleus_l",
+        "tfl_l",
+        "tibant_l",
+        "tibpost_l",
+        "vasint_l",
+        "vaslat_l",
+        "vasmed_l"
+      ]
+    }
+  },
+  "checks": {
+    "left_upper": {
+      "target_ratio_min": 0.6999999999999996,
+      "target_ratio_max": 0.7000000000000002,
+      "max_other_abs_dev": 0.0,
+      "max_passive_shift": 0.0,
+      "alpha": 0.7
+    },
+    "left_lower": {
+      "target_ratio_min": 0.6999999999999997,
+      "target_ratio_max": 0.7000000000000002,
+      "max_other_abs_dev": 0.0,
+      "max_passive_shift": 0.0,
+      "alpha": 0.7
+    }
+  },
+  "slack_muscles": {
+    "left_upper": [
+      "LAT1_left"
+    ],
+    "left_lower": []
+  },
+  "alpha": 0.7,
+  "postures": [
+    60,
+    160
+  ],
+  "activations": [
+    0.2,
+    0.5,
+    0.8
+  ]
+}

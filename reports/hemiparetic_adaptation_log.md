@@ -968,3 +968,119 @@ Phase 2C @200 为 21.03°，目标 15–18°）；最伸直 **0.735 s**（冻结
   `Arm 2A` 为 `true`（**2421 维**）；两者都用 `clone` 前的同一份 `conf_fullbody.yaml` 语义。
 - 参考文件未改动：`verify_reference_loading.py` 全部通过（`BWA6` / `BWA6_knee80` sha256 与 ROM 一致）。
 - 峰值显存：Arm 1A 6747 MiB、Arm 2A 6747 MiB（均 < 7.5 GiB）；已删除 `runs/finetune/smoke_obs2421`（冒烟测试产物）。
+
+---
+---
+
+# Phase A（2026-12-14 晚）：零训练排雷与物理口径补齐
+
+## A1. `F0` 肌力缩放底层 bug
+
+### A1.1 事实：过去缩放的不是 F0
+
+`scripts/_env_builder.py` 的 `scale_muscle_f0` / `scale_muscle_groups` 一直改
+`actuator_gainprm[:, 0]`。用 `scripts/check_f0_groups.py` 直接对**力**做探针（2 个关节姿态 ×
+`qvel=0` × `a∈{0.2,0.5,0.8}`，`F_active(a)=F(a)−F(0)`）：
+
+| 改哪个元素（×0.7） | 主动力比 | 被动力变化 |
+|---|---|---|
+| `gainprm[:, 0]` | 0.9889 | 0 |
+| `gainprm[:, 1]` | 0.8568 | 0 |
+| **`gainprm[:, 2]`** | **0.7000** | **0** |
+| `gainprm[:, 3]` | 1.0000 | 0 |
+| `biasprm[:, 2]` | 1.0000 | 16.5 N 变化 |
+
+→ **F0 = `gainprm[:, 2]`**（主动力完全按比例缩放、被动力不动）；**被动力 = `biasprm[:, 2]`**。
+`gainprm[:, 0]` 是与长度相关的参数（缩 0.7 后主动力只变 1 %，但它会扰动实际 rollout——
+旧“减力”实验之所以看起来有效，是因为它改的是这个参数，不是 F0）。
+
+### A1.2 修正与 Gate
+
+- `scripts/_env_builder.py`：新增常量 `F0_GAINPRM_COL = 2`、`F0_BIASPRM_COL = 2`；
+  `scale_muscle_f0` / `scale_muscle_groups` 改为缩放 `gainprm[:, 2]`，`assert np.all(original > 0)`，
+  并新增 `scale_passive: bool = False`（True 时同步缩放 `biasprm[:, 2]`，默认不动被动力）。
+- `scripts/check_f0_groups.py` 重写：删除硬编码 `0.7000` 打印；在 2 个姿态 × 3 档激活下**实测**力比，
+  强制校验 目标肌群 ∈ [0.69, 0.71]、非目标肌群 = 1.000 ± 1e-6、被动力不变。
+- **PASS**（`runs/f0_ablation/group_check.json`）：
+  `left_upper` 目标比 [0.700000, 0.700000]、`left_lower` [0.700000, 0.700000]，
+  非目标最大偏差 **0.00e+00**，被动力位移 **0.00e+00**；分组 354/354 互斥完备。
+
+### A1.3 用正确 F0 复测“冻结策略单侧下肢减力”（`scripts/run_f0_ablation_fixed.sh`）
+
+协议与原实验相同：`checkpoint_12500`，`CMU/120/cmu120_19_straight_h000 --start_step 53`，
+10 s，stochastic，seeds 0–19，仅左下肢 40 块肌肉减力。
+
+| 条件 | 存活 ≥9.9 s | 平均时长 | 平均前进速度 |
+|---|---|---|---|
+| F10（α=1.0） | **18/20** | 9.84 s | 0.418 m/s |
+| F085（α=0.85） | **19/20** | 9.98 s | 0.398 m/s |
+| F070（α=0.70） | **4/20** | 5.36 s | −0.115 m/s（部分倒退） |
+
+**旧结论（错误参数）**：A（正常）18/20、C（`gainprm[:,0]×0.7`）**0/20**、平均 3.15 s。
+**新结论（正确 F0）**：85 % 基本无影响（19/20）；**70 % 是断崖但非全灭（4/20 存活）**。
+即旧实验把“改错参数”当成了 30 % 减力，真实 30 % F0 削减后仍有一小部分回合能走完——
+这直接影响 Phase C 的课程档位（0.85 是“无痛”档，0.70 是“绝大多数失败”档）。
+
+## A2. 动作噪声缩放（`--noise_scale`）与 32 个未见种子
+
+`scripts/eval_walk.py` 新增 `--noise_scale`（默认 1.0，向后兼容）：
+`u_t = μ(s_t) + β σ(s_t) ε_t`（β=0 等价确定性，β=1 走原 `pi.sample`）。脚本 `scripts/analyze_beta_scan.py`。
+
+### β 扫描（seed 0–7，8 s，`BWA6_knee80`）
+
+| 策略 | β=0.00 | 0.25 | 0.50 | 0.75 | 1.00 |
+|---|---|---|---|---|---|
+| 冻结 `checkpoint_12500` | 0/8 | 0/8 | 2/8 | 2/8 | 2/8 |
+| `Phase 2C @200` | 0/8 | 1/8 | 2/8 | 3/8 | **5/8** |
+| `Arm 2A @400` | 0/8 | 0/8 | 2/8 | 3/8 | 4/8 |
+
+- 平均跌倒时刻随 β 单调推后（2C：1.69 s @β=0 → 2.16 s @β=1）。
+- `mean(clip(u,0,1))` 随 β 单调上升（冻结 0.328 → 0.356），即更大的噪声带来更多**正**激励。
+- `ctrl_saturation_fraction` 在所有 β 下都是 0.000（策略输出没有触到 ±1 硬限）。
+- **β=0 时 8 个种子完全同一条轨迹**（`capture_p2c_b0.0`：8 个种子都在 1.69 s 结束、
+  第一左支撑期横向质心速度全部 = **+43.7 cm/s**），而 β=1 时走完的种子是 −2.8…−9.5 cm/s。
+  → **确定性策略是一条必倒的单轨；随机采样起到“随机重启”的作用，偶尔落进可恢复分支**。
+  这解释了为什么本轮所有验收都必须用 stochastic，也说明“策略能走完”高度依赖采样噪声。
+
+### 32 个未见种子（`seeds 100..131`，β=1.0）
+
+| 策略 | 完成 | 真实完成率 | Wilson 95% CI | 平均前进 | 平均侧偏 |
+|---|---|---|---|---|---|
+| `Phase 2C @200` | 8/32 | **25.0 %** | [13.3 %, 42.1 %] | 1.11 m | 1.10 m |
+| `Arm 2A @400` | 4/32 | **12.5 %** | [5.0 %, 28.1 %] | 0.94 m | 1.07 m |
+
+**这是本轮最重要的口径修正**：此前所有报告里的 “5/8 = 62.5 %”“4/8 = 50 %” 都是**在反复用于选型的
+seed 0–7 上**得到的，严重高估。在这 32 个从未参与任何选型的种子上，两个最佳单病例策略的
+真实完成率只有 **25 %** 和 **12.5 %**，置信区间重叠（都离 6/8 的 75 % 很远）。
+今后任何“是否走完”的结论都必须用这 32 个种子。
+
+## A3. 右膝最伸直时刻误差分解（`scripts/knee_timing_decomposition.py`）
+
+对每个完整右足支撑周期分解：`Δt_min = (t_HS^sim − t_HS^patient) + [(t_min−t_HS)^sim − (t_min−t_HS)^patient]`。
+患者窗口来自 C3D 审计（`samewindow.json`，患者 `t_min−t_HS = 0.48/0.48/0.46/0.47 s`），
+回放的着地与最伸直时刻用回放自己的右足接触力事件（>20 N，对齐阈值 0.35 s）。
+
+| 策略 | 可用窗口 | **节奏项** \|t_HS 差\| 均值/中位 | **伸膝过程项** 均值/中位 | \|Δt_min\| 均值/中位 |
+|---|---|---|---|---|
+| 冻结 `knee80` | 14 | 0.092 / 0.068 s | **0.452 / 0.480 s** | 0.503 / 0.548 s |
+| `Phase 2C @200` | 25 | 0.108 / 0.087 s | **0.471 / 0.460 s** | 0.439 / 0.448 s |
+| `Arm 2A @400` | 21 | 0.075 / 0.062 s | **0.442 / 0.480 s** | 0.436 / 0.458 s |
+
+**结论**：右膝时序滞后**几乎全部来自着地后的伸膝过程**（0.44–0.47 s），不是步态节奏错位
+（0.06–0.11 s）。患者着地后 0.47 s 到最伸直，三个策略都在 0.9 s 左右才到——
+即**伸膝速度本身慢**，不是“步子在时间轴上对偏了”。
+
+## Gate A 判定：**通过**
+
+- `check_f0_groups.py` 物理实测全 PASS（`runs/f0_ablation/group_check.json`）✅
+- 旧减力结论已用正确 F0 复测更新（18/20 → 19/20 → 4/20，替代旧的 18/20 → 0/20）✅
+- β 扫描、32 新种子 Wilson CI、右膝误差分解全部完成并入库 ✅
+
+### Phase A 产物索引
+- `scripts/check_f0_groups.py` → `runs/f0_ablation/group_check.json`（gate）
+- `scripts/run_f0_ablation_fixed.sh` → `runs/f0_ablation_fixed/{F10,F085,F070}/`（20 种子 × 3 档）
+- `scripts/eval_walk.py --noise_scale`、`scripts/analyze_beta_scan.py`、
+  `scripts/run_beta_scan.sh` → `runs/beta_scan/`（15 个 β 组合 + 2×32 新种子）
+- `scripts/phase1_capture.py --noise_scale` → `runs/beta_scan/capture_p2c_b{0.0,1.0}/`
+- `scripts/knee_timing_decomposition.py` → `runs/knee_timing_decomposition.json`
+- 摘要副本：`reports/phaseA/{f0_group_check,beta_scan_summary,knee_timing_decomposition}.json`

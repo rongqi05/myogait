@@ -65,14 +65,30 @@ REASONS = (
 # ---------------------------------------------------------------------------
 # roll-out
 # ---------------------------------------------------------------------------
-def make_policy_fn(agent_conf, deterministic: bool):
+def make_policy_fn(agent_conf, deterministic: bool, noise_scale: float = 1.0):
+    """Policy callable.
+
+    ``noise_scale`` scales the exploration standard deviation:
+
+        u_t = mu(s_t) + noise_scale * sigma(s_t) * eps_t
+
+    so ``noise_scale=0`` is the deterministic policy (mu) and 1.0 is the policy
+    the PPO update samples from.  A value below 1 asks whether the stochastic
+    behaviour the arms rely on needs the full exploration noise to keep the
+    stance foot loaded (e.g. because ``clip(u, -1, 1)`` is what re-centres the
+    action when the distribution is outside the control range).
+    """
     def _act(ts, obs, rng):
         obs_b = jnp.atleast_2d(obs)
         y, updates = agent_conf.network.apply(
             {"params": ts.params, "run_stats": ts.run_stats}, obs_b, mutable=["run_stats"]
         )
         pi, _ = y
-        a = pi.mode() if deterministic else pi.sample(seed=rng)
+        if noise_scale == 1.0 or deterministic:
+            a = pi.mode() if deterministic else pi.sample(seed=rng)
+        else:
+            noise = jax.random.normal(rng, shape=pi.mean().shape, dtype=pi.mean().dtype)
+            a = pi.mean() + noise_scale * pi.stddev() * noise
         if hasattr(a, "ndim") and a.ndim > 1 and a.shape[0] == 1:
             a = a[0]
         return a, ts.replace(run_stats=updates["run_stats"])
@@ -224,6 +240,7 @@ def rollout(
     f0_left_lower: float = 1.0,
     f0_right_upper: float = 1.0,
     f0_right_lower: float = 1.0,
+    noise_scale: float = 1.0,
 ) -> dict:
     deterministic = mode == "deterministic"
     t_build = time.time()
@@ -254,7 +271,7 @@ def rollout(
     if any(v != 1.0 for v in region_scales.values()):
         f0_info.update(scale_muscle_groups(model, **{k: v for k, v in region_scales.items() if v != 1.0}))
     data = env_data(env)
-    policy_fn = make_policy_fn(bundle.agent_conf, deterministic)
+    policy_fn = make_policy_fn(bundle.agent_conf, deterministic, noise_scale)
     probe = TerminationProbe(env)
     geom_sets = foot_geom_sets(model)
     if not geom_sets["left"] or not geom_sets["right"]:
@@ -705,6 +722,7 @@ def rollout(
     result = {
         "seed": seed,
         "mode": mode,
+        "noise_scale": float(noise_scale),
         "checkpoint": str(checkpoint),
         "motion_path": motion_path,
         "motion_file": motion_file,
@@ -859,6 +877,13 @@ def main() -> int:
     ap.add_argument("--checkpoint", default="artifacts/checkpoints/checkpoint_12500")
     ap.add_argument("--motion_path", default="KIT/314/walking_medium09_poses")
     ap.add_argument("--mode", choices=("stochastic", "deterministic"), default="stochastic")
+    ap.add_argument(
+        "--noise_scale",
+        type=float,
+        default=1.0,
+        help="multiply the policy's exploration std by this factor: "
+             "u = mu + noise_scale * sigma * eps (0.0 == deterministic mean, 1.0 == PPO sampling)",
+    )
     ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
     ap.add_argument(
         "--protocol",
@@ -958,6 +983,7 @@ def main() -> int:
             f0_left_lower=args.f0_left_lower,
             f0_right_upper=args.f0_right_upper,
             f0_right_lower=args.f0_right_lower,
+            noise_scale=args.noise_scale,
         )
         results.append(r)
         print(

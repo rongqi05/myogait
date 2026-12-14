@@ -1,0 +1,421 @@
+{
+  "scan": {
+    "frozen": {
+      "0.00": {
+        "n": 8,
+        "completed": 0,
+        "completion_rate": 0.0,
+        "fall_times_noise": [
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall"
+        ],
+        "fall_time_mean": 1.67,
+        "ctrl_saturation_fraction": 0.0,
+        "mean_clip_u_0_1": 0.328,
+        "mean_lateral_deviation": 0.855,
+        "mean_forward_distance": 1.218,
+        "session_noise_scale": [
+          0.0
+        ]
+      },
+      "0.25": {
+        "n": 8,
+        "completed": 0,
+        "completion_rate": 0.0,
+        "fall_times_noise": [
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall"
+        ],
+        "fall_time_mean": 1.79,
+        "ctrl_saturation_fraction": 0.0,
+        "mean_clip_u_0_1": 0.3288,
+        "mean_lateral_deviation": 1.013,
+        "mean_forward_distance": 1.182,
+        "session_noise_scale": [
+          0.25
+        ]
+      },
+      "0.50": {
+        "n": 8,
+        "completed": 2,
+        "completion_rate": 0.25,
+        "fall_times_noise": [
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall"
+        ],
+        "fall_time_mean": 1.89,
+        "ctrl_saturation_fraction": 0.0,
+        "mean_clip_u_0_1": 0.3394,
+        "mean_lateral_deviation": 0.937,
+        "mean_forward_distance": 1.307,
+        "session_noise_scale": [
+          0.5
+        ]
+      },
+      "0.75": {
+        "n": 8,
+        "completed": 2,
+        "completion_rate": 0.25,
+        "fall_times_noise": [
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall"
+        ],
+        "fall_time_mean": 2.39,
+        "ctrl_saturation_fraction": 0.0,
+        "mean_clip_u_0_1": 0.3502,
+        "mean_lateral_deviation": 1.142,
+        "mean_forward_distance": 1.2,
+        "session_noise_scale": [
+          0.75
+        ]
+      },
+      "1.00": {
+        "n": 8,
+        "completed": 2,
+        "completion_rate": 0.25,
+        "fall_times_noise": [
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall"
+        ],
+        "fall_time_mean": 2.1,
+        "ctrl_saturation_fraction": 0.0,
+        "mean_clip_u_0_1": 0.3558,
+        "mean_lateral_deviation": 1.011,
+        "mean_forward_distance": 1.286,
+        "session_noise_scale": [
+          1.0
+        ]
+      }
+    },
+    "phase2c200": {
+      "0.00": {
+        "n": 8,
+        "completed": 0,
+        "completion_rate": 0.0,
+        "fall_times_noise": [
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall"
+        ],
+        "fall_time_mean": 1.69,
+        "ctrl_saturation_fraction": 0.0,
+        "mean_clip_u_0_1": 0.3244,
+        "mean_lateral_deviation": 1.005,
+        "mean_forward_distance": 1.014,
+        "session_noise_scale": [
+          0.0
+        ]
+      },
+      "0.25": {
+        "n": 8,
+        "completed": 1,
+        "completion_rate": 0.125,
+        "fall_times_noise": [
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall"
+        ],
+        "fall_time_mean": 1.88,
+        "ctrl_saturation_fraction": 0.0,
+        "mean_clip_u_0_1": 0.3298,
+        "mean_lateral_deviation": 1.173,
+        "mean_forward_distance": 1.343,
+        "session_noise_scale": [
+          0.25
+        ]
+      },
+      "0.50": {
+        "n": 8,
+        "completed": 2,
+        "completion_rate": 0.25,
+        "fall_times_noise": [
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall"
+        ],
+        "fall_time_mean": 1.94,
+        "ctrl_saturation_fraction": 0.0,
+        "mean_clip_u_0_1": 0.338,
+        "mean_lateral_deviation": 1.01,
+        "mean_forward_distance": 1.272,
+        "session_noise_scale": [
+          0.5
+        ]
+      },
+      "0.75": {
+        "n": 8,
+        "completed": 3,
+        "completion_rate": 0.375,
+        "fall_times_noise": [
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall"
+        ],
+        "fall_time_mean": 2.57,
+        "ctrl_saturation_fraction": 0.0,
+        "mean_clip_u_0_1": 0.3519,
+        "mean_lateral_deviation": 0.918,
+        "mean_forward_distance": 1.251,
+        "session_noise_scale": [
+          0.75
+        ]
+      },
+      "1.00": {
+        "n": 8,
+        "completed": 5,
+        "completion_rate": 0.625,
+        "fall_times_noise": [
+          "physical_fall",
+          "physical_fall",
+          "physical_fall"
+        ],
+        "fall_time_mean": 2.16,
+        "ctrl_saturation_fraction": 0.0,
+        "mean_clip_u_0_1": 0.365,
+        "mean_lateral_deviation": 0.648,
+        "mean_forward_distance": 1.386,
+        "session_noise_scale": [
+          1.0
+        ]
+      }
+    },
+    "arm2a400": {
+      "0.00": {
+        "n": 8,
+        "completed": 0,
+        "completion_rate": 0.0,
+        "fall_times_noise": [
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall"
+        ],
+        "fall_time_mean": 1.73,
+        "ctrl_saturation_fraction": 0.0,
+        "mean_clip_u_0_1": 0.3265,
+        "mean_lateral_deviation": 1.043,
+        "mean_forward_distance": 1.276,
+        "session_noise_scale": [
+          0.0
+        ]
+      },
+      "0.25": {
+        "n": 8,
+        "completed": 0,
+        "completion_rate": 0.0,
+        "fall_times_noise": [
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall"
+        ],
+        "fall_time_mean": 1.74,
+        "ctrl_saturation_fraction": 0.0,
+        "mean_clip_u_0_1": 0.3295,
+        "mean_lateral_deviation": 0.985,
+        "mean_forward_distance": 1.123,
+        "session_noise_scale": [
+          0.25
+        ]
+      },
+      "0.50": {
+        "n": 8,
+        "completed": 2,
+        "completion_rate": 0.25,
+        "fall_times_noise": [
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall"
+        ],
+        "fall_time_mean": 2.06,
+        "ctrl_saturation_fraction": 0.0,
+        "mean_clip_u_0_1": 0.3382,
+        "mean_lateral_deviation": 1.245,
+        "mean_forward_distance": 1.326,
+        "session_noise_scale": [
+          0.5
+        ]
+      },
+      "0.75": {
+        "n": 8,
+        "completed": 3,
+        "completion_rate": 0.375,
+        "fall_times_noise": [
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall"
+        ],
+        "fall_time_mean": 1.99,
+        "ctrl_saturation_fraction": 0.0,
+        "mean_clip_u_0_1": 0.3508,
+        "mean_lateral_deviation": 0.975,
+        "mean_forward_distance": 1.144,
+        "session_noise_scale": [
+          0.75
+        ]
+      },
+      "1.00": {
+        "n": 8,
+        "completed": 4,
+        "completion_rate": 0.5,
+        "fall_times_noise": [
+          "physical_fall",
+          "physical_fall",
+          "physical_fall",
+          "physical_fall"
+        ],
+        "fall_time_mean": 2.28,
+        "ctrl_saturation_fraction": 0.0,
+        "mean_clip_u_0_1": 0.3627,
+        "mean_lateral_deviation": 0.813,
+        "mean_forward_distance": 1.12,
+        "session_noise_scale": [
+          1.0
+        ]
+      }
+    }
+  },
+  "new32": {
+    "phase2c200": {
+      "n": 32,
+      "completed": 8,
+      "completion_rate": 0.25,
+      "fall_times_noise": [
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall"
+      ],
+      "fall_time_mean": 2.26,
+      "ctrl_saturation_fraction": 0.0,
+      "mean_clip_u_0_1": 0.3561,
+      "mean_lateral_deviation": 1.099,
+      "mean_forward_distance": 1.112,
+      "session_noise_scale": [
+        1.0
+      ],
+      "wilson95": [
+        0.133,
+        0.421
+      ]
+    },
+    "arm2a400": {
+      "n": 32,
+      "completed": 4,
+      "completion_rate": 0.125,
+      "fall_times_noise": [
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall",
+        "physical_fall"
+      ],
+      "fall_time_mean": 2.26,
+      "ctrl_saturation_fraction": 0.0,
+      "mean_clip_u_0_1": 0.354,
+      "mean_lateral_deviation": 1.065,
+      "mean_forward_distance": 0.94,
+      "session_noise_scale": [
+        1.0
+      ],
+      "wilson95": [
+        0.05,
+        0.281
+      ]
+    }
+  }
+}
