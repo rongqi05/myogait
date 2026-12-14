@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Gate: with a zero-initialised residual head the action is exactly the base's.
+
+Runs the same 120 stochastic steps twice from the same seed -- once with the
+frozen base policy alone and once through the residual wrapper -- and asserts
+``qpos / qvel / ctrl / act`` agree bit for bit.  Any mismatch means the wrapper
+is not transparent and the residual head cannot be credited for later changes.
+
+Usage:
+    PYTHONPATH=external/MuscleMimic:scripts .venv/bin/python scripts/check_residual_identity.py
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from _env_builder import build_eval_bundle, env_data, env_model
+from eval_walk import make_policy_fn
+from residual_policy import BETA_RES, combine, feature_indices, features, init_params
+
+CHECKPOINT = "artifacts/checkpoints/checkpoint_12500"
+MOTION = "Stroke50/TVC03/BWA6_knee80"
+STEPS = 120
+
+
+def run(use_residual: bool, seed: int = 0):
+    bundle = build_eval_bundle(checkpoint_path=CHECKPOINT, motion_path=MOTION, horizon=4000)
+    env = bundle.env
+    model, data = env_model(env), env_data(env)
+    idx = feature_indices(model)
+    ts = bundle.agent_state.train_state
+    policy = make_policy_fn(bundle.agent_conf, deterministic=False)
+    params = init_params(jax.random.key(0))
+    rng = jax.random.key(seed)
+    obs = env.reset()
+    rec = {k: [] for k in ("qpos", "qvel", "ctrl", "act", "res")}
+    for _ in range(STEPS):
+        rng, _rng = jax.random.split(rng)
+        a, ts = policy(ts, obs, _rng)
+        a = np.asarray(a, float)
+        if use_residual:
+            ref = env.th.get_current_traj_data(env._additional_carry, np)
+            phi = features(model, data, idx,
+                           ref_knee_r=float(ref.qpos[idx["knee_r"]]),
+                           ref_knee_l=float(ref.qpos[idx["knee_l"]]),
+                           w_left=1.0, w_right=1.0, alpha_f0=1.0)
+            res = np.asarray(jax.jit(lambda p, x: combine(jnp.asarray(a, jnp.float32), p, x))(
+                params, jnp.asarray(phi)))
+            rec["res"].append(float(np.abs(res - a).max()))
+            a = res
+        obs, _r, _ab, done, _info = env.step(np.atleast_2d(a))
+        rec["qpos"].append(np.array(data.qpos, copy=True))
+        rec["qvel"].append(np.array(data.qvel, copy=True))
+        rec["ctrl"].append(np.array(data.ctrl, copy=True))
+        rec["act"].append(np.array(data.act, copy=True))
+        if bool(np.asarray(done).reshape(-1)[0]):
+            break
+    return {k: np.asarray(v) for k, v in rec.items()}
+
+
+def main() -> int:
+    base = run(False)
+    with_res = run(True)
+    n = min(len(base["qpos"]), len(with_res["qpos"]))
+    report = {
+        "steps": int(n),
+        "max_abs_qpos": float(np.abs(base["qpos"][:n] - with_res["qpos"][:n]).max()),
+        "max_abs_qvel": float(np.abs(base["qvel"][:n] - with_res["qvel"][:n]).max()),
+        "max_abs_ctrl": float(np.abs(base["ctrl"][:n] - with_res["ctrl"][:n]).max()),
+        "max_abs_act": float(np.abs(base["act"][:n] - with_res["act"][:n]).max()),
+        "max_abs_residual": float(np.max(with_res["res"])) if with_res["res"].size else 0.0,
+        "beta_res": BETA_RES,
+    }
+    report["pass"] = bool(max(report["max_abs_qpos"], report["max_abs_qvel"],
+                              report["max_abs_ctrl"], report["max_abs_act"]) == 0.0)
+    print(json.dumps(report, indent=1))
+    out = Path("runs/phaseC/residual_identity.json")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=2))
+    print("wrote", out)
+    return 0 if report["pass"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

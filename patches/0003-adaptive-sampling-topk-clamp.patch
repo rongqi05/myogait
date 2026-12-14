@@ -1,0 +1,19 @@
+diff --git a/musclemimic/algorithms/ppo/runner.py b/musclemimic/algorithms/ppo/runner.py
+index a3e552c..8aed2c5 100644
+--- a/musclemimic/algorithms/ppo/runner.py
++++ b/musclemimic/algorithms/ppo/runner.py
+@@ -518,7 +518,13 @@ def train(
+             # Adaptive sampling stats
+             adaptive_cfg = config.get("adaptive_sampling", {})
+             if adaptive_cfg.get("enabled", False):
+-                topk_vals, topk_ids = compute_topk_weights(adaptive_weights_1d, k=3)
++                # Logging only: clamp k to the number of trajectories so a 2-motion
++                # run does not crash in jax.lax.top_k.  No-op when n_traj >= 3.
++                # See patches/0003-adaptive-sampling-topk-clamp.patch.
++                _n_traj = adaptive_weights_1d.shape[-1]
++                topk_vals, topk_ids = compute_topk_weights(
++                    adaptive_weights_1d, k=min(3, int(_n_traj)) if not isinstance(_n_traj, jax.core.Tracer) else 3
++                )
+                 weight_min, weight_max = jnp.min(adaptive_weights_1d), jnp.max(adaptive_weights_1d)
+                 rate_hat_mean = jnp.mean(rate_hat_1d)
+             else:

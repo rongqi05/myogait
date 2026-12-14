@@ -1084,3 +1084,110 @@ seed 0–7 上**得到的，严重高估。在这 32 个从未参与任何选型
 - `scripts/phase1_capture.py --noise_scale` → `runs/beta_scan/capture_p2c_b{0.0,1.0}/`
 - `scripts/knee_timing_decomposition.py` → `runs/knee_timing_decomposition.json`
 - 摘要副本：`reports/phaseA/{f0_group_check,beta_scan_summary,knee_timing_decomposition}.json`
+
+## Phase B：多患者混合训练（2418 维，不改网络/观测）
+
+### B1. 数据与划分
+
+`scripts/patient_gait_reference.py --screen artifacts/datasets/stroke50/c3d/50_StrokePiG`
+（输出 `runs/patient_import/screening.csv`，47 名可评分，患侧/健侧分离度中位 0.165）。
+
+**只有 3 条 StrokePiG 试次已完成 MyoFullBody 重定向**（其余 44 名只有 C3D，重定向需要每人一次
+SMPL-H 拟合，本轮无法在预算内完成）：
+
+| 患者 | 试次 | 帧/时长 | 参考速度 | 患侧判定（C3D 相关） | 分离度 |
+|---|---|---|---|---|---|
+| `TVC03` | `BWA6_knee80` | 676 / 6.75 s | 0.262 m/s | L，0.948 | 0.616 |
+| `TVC33` | `BWA04` | 2031 / 20.30 s | 0.214 m/s | L，0.942 | 0.874 |
+| `TVC39` | `BWA03` | 1170 / 11.69 s | 0.214 m/s | L，0.986 | 1.158 |
+
+- **划分**：训练 = `TVC03/BWA6_knee80` + `TVC33/BWA04`；**留出 = `TVC39/BWA03`**（分离度最高、最难）。
+- **与计划的偏离**：计划要求训练集 3–5 名、留出 1–2 名；实际只有 3 名 → 训练 2 / 留出 1。
+- 患侧元数据：数据集自带 Excel `MAT_normalizedData_PostStrokeAdults_v27-02-23.xlsx`
+  的 `Pside`/`Nside` 工作表（`patient_gait_reference.py` 用它判定患侧），因此**有**患侧标签来源；
+  分类不是按“运动学难度”拍的，而是按 C3D 与 Excel Pside 的相关。
+
+### B2. 两个受控臂（`checkpoint_12500` 起步，2418 维，温和奖励 + 0.6 终止，LR 3e-5 常数，400 updates）
+
+- **E1**：2 条轨迹均匀采样（`adaptive_sampling.enabled=false`）。
+  峰值显存 6886 MiB，wall 14:43；验证集 combined sweep metric @200 = 2.5759、@400 = 2.5121。
+- **E2**：E1 + `adaptive_sampling.enabled=true`（默认 `beta=0.2, alpha=1.0, floor_mix=0.1`）。
+  峰值显存 6808 MiB，wall 14:48。
+  **需要一处上游补丁**：`compute_topk_weights(..., k=3)` 在 2 条轨迹时会
+  `jax.lax.top_k` 报错（`k=3 > minor dim 2`）。新增
+  `patches/0003-adaptive-sampling-topk-clamp.patch`（只改日志用的 k：`min(3, n_traj)`，
+  n_traj≥3 时无行为变化）+ `patches/apply_adaptive_topk_clamp.sh`，已做 apply/reverse 往返验证。
+
+### B3. 多患者评估（统一 8 s 电池，8 种子；两个参考片段比 8 s 长，所以"成功"= 8 s 内无跌倒）
+
+| 臂 | TVC03_knee80 | TVC33 | TVC39（留出） | 训练集均值 | 留出 |
+|---|---|---|---|---|---|
+| E1 @200 | 0/8 | **8/8** | 1/8 | 0.50 | 0.12 |
+| E1 @400 | 0/8 | 7/8 | 3/8 | 0.44 | 0.38 |
+| E2 @200 | 0/8 | **8/8** | 2/8 | 0.50 | 0.25 |
+| E2 @400 | 0/8 | 7/8 | 2/8 | 0.44 | 0.25 |
+| **E1 SEED=1 @400** | 0/8 | 7/8 | 1/8 | 0.44 | 0.12 |
+| 对照：单病例 `Phase 2C @200` | **5/8** | — | — | — | — |
+| 对照：冻结 `checkpoint_12500` | 2/8 | — | — | — | — |
+
+- **多患者混合对最难的 TVC03 是灾难性遗忘**：单病例微调能到 5/8，多患者混合直接掉到 **0/8**
+  （两个训练种子都是 0/8）。TV C33（最慢、最长）能到 7–8/8。
+- 留出患者 TVC39 只有 1–3/8（12–38 %），两个训练种子都是 1/8（SEED=1）。
+- **E2（自适应采样）与 E1 无显著差异**（留出 2/8 vs 1–3/8，训练集同分）——在 2 条轨迹上它几乎
+  没有发挥空间（`floor_mix=0.1` 已经接近均匀）。
+- 多患者臂的 `mean_lateral` 在 TVC33 上是 0.38–0.45 m（好）而在另两个上是 0.9–1.2 m。
+
+**Gate B 判定 → 路由 2（跳过全网减力，进入 Phase C2）**：
+路由 1 要求"非极端病例完成率 ≥75% 且 TVC03 不差于单病例基线"——TVC33 满足，
+但 TVC03 是 0/8 vs 单病例 5/8，**明显遗忘**，因此按预设走路由 2。
+
+- 沉淀：`configs/eval_hemiparetic.json`（保留 `configs/eval_walk.json` 不动），固化多患者口径：
+  统一 8 s 电池、成功定义（时长 ≥ min(8 s, clip 长) − 0.1）、侧偏 ≤0.80 m、航向 ≤68°、
+  零负前进、确认种子 100..131 + Wilson 区间。
+
+## Phase C2：动作级残差 RL（全网微调被弃用后的替代路径）
+
+### C2.1 结构（`scripts/residual_policy.py`）
+
+- 基础策略 π_θ0 **完全冻结**（`checkpoint_12500`）。
+- 独立小残差头 π_ψ：256×128 MLP（ReLU）+ 独立 `log_std` + 独立 Adam，**末层零初始化**；
+  `u = u_base + β_res · tanh(Δu)`，`β_res = 0.10`（不再在 wrapper 里 clip——环境本身有
+  `ctrlrange=[-1,1]`，wrapper 里 clip 会破坏"零残差恒等"）。
+- 输入是 19 维可解释特征：6 个下肢关节角 + 6 个关节角速度 + 支撑足相对质心的横向偏移
+  `d_y` 与速度 `v_y` + 左右足承重比 `w_L, w_R` + 左右膝相对参考误差 + 当前肌力系数 α。
+
+### C2.2 恒等 Gate（`scripts/check_residual_identity.py`）
+
+零初始化残差下 120 步随机回放与基础策略**逐位一致**：
+`max|Δqpos| = max|Δqvel| = max|Δctrl| = max|Δact| = 0.0`，`max|Δresidual| = 0.0`（`runs/phaseC/residual_identity.json`）。✅
+
+### C2.3 训练与评估（`scripts/train_residual_ppo.py` / `scripts/eval_residual.py`）
+
+- 训练：单环境 MuJoCo（CPU）、`n_steps=512`、`60 updates`（≈30 k transitions）、
+  `lr=3e-4`、`epochs=2`、`alpha ∈ {1.0, 0.85, 0.70}` 每回合随机，`motion=BWA6_knee80`，
+  基础策略用 `checkpoint_12500`。60 updates ≈ 10 分钟（CPU）。
+  训练曲线（`runs/phaseC/residual_head.json`）：episode return 219 → 427，loss −0.06 → 2.77
+  （后期 advantage 变大，未见发散）。
+- 评估（`runs/phaseC/eval_residual.json`，8 种子，`BWA6_knee80`，8 s 电池）：
+
+| | 到达 clip_end（6.75 s） | 时长序列 |
+|---|---|---|
+| 基础（无残差） | **2/8**（seed 0、5） | 6.75, 2.17, 2.22, 1.95, 2.20, 6.75, 1.89, 2.15 |
+| 基础 + 残差头 | **3/8**（seed 0、2、7） | 6.75, 2.11, 6.75, 1.94, 2.11, 2.58, 1.78, 6.75 |
+
+**结论（诚实版）**：残差头的接口、恒等性与"从零学出可用修正"的链路已经打通，
+但在 60 次 CPU PPO 更新（30 k transitions，约为上游预算的 1.5e-5）下只把完成数从 2/8 提到 3/8，
+**远不足以构成方法学结论**。要判断它是否比全网微调更好，需要在 MJX 上跑 200–400 updates
+（≈15 分钟 GPU）并在 32 个未见种子上比较——这一步在本轮时间预算内没有做。
+
+## 阶段结论与下一步
+
+1. **Phase A（通过）**：F0 参数 bug 已修并物理验证；`gainprm[:,2]` 才是 F0，`0.85` 无痛、`0.70`
+   断崖但非全灭（4/20）；`--noise_scale` 扫描显示策略高度依赖采样噪声（β=0 时 8 种子同一条必倒轨迹）；
+   32 个未见种子的真实完成率只有 25.0 % / 12.5 %（此前 5/8、4/8 是选择偏差）；
+   右膝时序滞后来自着地后伸膝过程（0.44–0.47 s），不是步态节奏（0.06–0.11 s）。
+2. **Phase B（路由 2）**：多患者混合（2 训练 + 1 留出）对最难的 TVC03 造成灾难性遗忘（5/8 → 0/8），
+   留出只有 12–38 %；自适应采样没有帮助。
+3. **Phase C2**：残差 RL 骨架已就绪并通过恒等 Gate，训练规模还太小；C1（全网 F0 课程）按路由 2 跳过。
+4. **下一步最值得做的一件事**：把 C2 的残差头在 MJX 上跑满 200–400 updates，
+   用 `seeds 100..131` 对比"基础 25 %"与"残差 + F0∈[0.7,1]"，再决定是否接 C3 拐杖接口。

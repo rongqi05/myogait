@@ -1,0 +1,39 @@
+{
+  "_comment": "Frozen multi-patient acceptance protocol (Phase B/A calibration). Keep configs/eval_walk.json untouched.",
+  "protocol": {
+    "mode": "stochastic",
+    "noise_scale": 1.0,
+    "seconds": 8.0,
+    "horizon": 800,
+    "start_step": 0,
+    "f0_left_lower": 1.0,
+    "f0_right_lower": 1.0
+  },
+  "references": {
+    "train": ["Stroke50/TVC03/BWA6_knee80", "Stroke50/TVC33/BWA04"],
+    "held_out": ["Stroke50/TVC39/BWA03"],
+    "note": "only three StrokePiG trials are retargeted to MyoFullBody so far; the train/held-out split is therefore 2/1, not the 3-5/1-2 the plan asked for."
+  },
+  "success": {
+    "definition": "duration_s >= min(8.0, clip_length_s) - 0.1 and reason is clip_end or the 8 s horizon, with no physical fall",
+    "survival_rate_min": 0.75,
+    "forward_distance_ratio_band": [0.85, 1.15],
+    "max_lateral_deviation_m": 0.80,
+    "max_heading_error_deg": 68.0,
+    "zero_negative_forward_distance": true,
+    "note": "lateral/heading thresholds are calibrated on the accepted BWA6 frozen baseline (worst 0.74 m / 68 deg)."
+  },
+  "seeds": {
+    "screening": [0, 1, 2, 3, 4, 5, 6, 7],
+    "confirmation": "100..131 (never used for any selection)",
+    "statistics": "Wilson 95% interval on the confirmation seeds"
+  },
+  "known_rates_at_freeze": {
+    "frozen_checkpoint_12500_on_BWA6": {"completed": "8/8"},
+    "Phase2C_200_on_TVC03_knee80": {"seeds_0_7": "5/8", "seeds_100_131": "8/32 (25.0%, CI 13.3-42.1%)"},
+    "Arm2A_400_on_TVC03_knee80": {"seeds_0_7": "4/8", "seeds_100_131": "4/32 (12.5%, CI 5.0-28.1%)"},
+    "E1_multipatient_400_on_TVC03_knee80": {"seeds_0_7": "0/8"},
+    "E1_multipatient_400_on_TVC33": {"seeds_0_7": "7/8"},
+    "E1_multipatient_400_on_TVC39_held_out": {"seeds_0_7": "3/8 (seed0) / 1/8 (seed1)"}
+  }
+}
