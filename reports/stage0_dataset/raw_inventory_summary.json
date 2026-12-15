@@ -1,0 +1,136 @@
+{
+  "cohort": "artifacts/datasets/stroke50/c3d/50_StrokePiG",
+  "n_subjects": 50,
+  "n_trials": 151,
+  "n_eligible_trials": 133,
+  "n_short_trials": 18,
+  "n_missing_trials": 0,
+  "n_subjects_with_eligible_trial": 48,
+  "n_subjects_without_eligible_trial": [
+    "TVC20",
+    "TVC52"
+  ],
+  "side_counts": {
+    "L": 22,
+    "R": 28,
+    "unknown": 0
+  },
+  "side_confidence_counts": {
+    "high": 12,
+    "moderate": 11,
+    "low": 27,
+    "none": 0
+  },
+  "duration_threshold_s": 3.0,
+  "short_trials": [
+    {
+      "subject_id": "TVC04",
+      "trial_id": "BWA8",
+      "duration_s": 2.94,
+      "frames": 294
+    },
+    {
+      "subject_id": "TVC15",
+      "trial_id": "BWA3",
+      "duration_s": 2.94,
+      "frames": 294
+    },
+    {
+      "subject_id": "TVC17",
+      "trial_id": "BWA4",
+      "duration_s": 2.56,
+      "frames": 256
+    },
+    {
+      "subject_id": "TVC20",
+      "trial_id": "BWA2",
+      "duration_s": 2.21,
+      "frames": 221
+    },
+    {
+      "subject_id": "TVC20",
+      "trial_id": "BWA5",
+      "duration_s": 2.2,
+      "frames": 220
+    },
+    {
+      "subject_id": "TVC20",
+      "trial_id": "BWA6",
+      "duration_s": 2.38,
+      "frames": 238
+    },
+    {
+      "subject_id": "TVC32",
+      "trial_id": "BWA07",
+      "duration_s": 2.72,
+      "frames": 272
+    },
+    {
+      "subject_id": "TVC40",
+      "trial_id": "BWA07",
+      "duration_s": 2.66,
+      "frames": 266
+    },
+    {
+      "subject_id": "TVC43",
+      "trial_id": "BWA07",
+      "duration_s": 2.83,
+      "frames": 283
+    },
+    {
+      "subject_id": "TVC46",
+      "trial_id": "BWA05",
+      "duration_s": 2.73,
+      "frames": 273
+    },
+    {
+      "subject_id": "TVC46",
+      "trial_id": "BWA07",
+      "duration_s": 2.75,
+      "frames": 275
+    },
+    {
+      "subject_id": "TVC47",
+      "trial_id": "BWA0",
+      "duration_s": 1.68,
+      "frames": 168
+    },
+    {
+      "subject_id": "TVC51",
+      "trial_id": "BWA2",
+      "duration_s": 1.44,
+      "frames": 144
+    },
+    {
+      "subject_id": "TVC52",
+      "trial_id": "BWA5",
+      "duration_s": 2.55,
+      "frames": 255
+    },
+    {
+      "subject_id": "TVC52",
+      "trial_id": "BWA6",
+      "duration_s": 2.41,
+      "frames": 241
+    },
+    {
+      "subject_id": "TVC52",
+      "trial_id": "BWA7",
+      "duration_s": 2.93,
+      "frames": 293
+    },
+    {
+      "subject_id": "TVC60",
+      "trial_id": "BWA02",
+      "duration_s": 2.76,
+      "frames": 276
+    },
+    {
+      "subject_id": "TVC60",
+      "trial_id": "BWA03",
+      "duration_s": 2.75,
+      "frames": 275
+    }
+  ],
+  "missing_trials": []
+}

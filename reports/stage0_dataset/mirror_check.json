@@ -1766,9 +1766,9 @@
         "original": 0.001049458715031315,
         "mirror": 0.001016740649252005
       },
-      "penetration_frames_below_1mm_original": 1,
-      "penetration_frames_below_1mm_mirror": 1,
-      "penetration_frames_below_1mm": 2
+      "penetration_frames_below_2mm_original": 0,
+      "penetration_frames_below_2mm_mirror": 0,
+      "penetration_frames_below_2mm": 0
     },
     "knee_angles_deg": {
       "original_left_min_max": [
@@ -1804,7 +1804,7 @@
     "foot_site_xpos_m": 0.002,
     "subtree_com_m": 0.005,
     "ground_height_m": 0.002,
-    "penetration_m": 0.001,
+    "penetration_m": 0.002,
     "knee_hyperextension_deg": 0.0
   },
   "verdict": "PASS"

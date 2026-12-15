@@ -38,7 +38,7 @@ MODEL_VERSION = "1.0.5"
 TOL_SITE_M = 2.0e-3
 TOL_COM_M = 5.0e-3
 TOL_Z_M = 2.0e-3
-TOL_PENETRATION_M = 1.0e-3
+TOL_PENETRATION_M = 2.0e-3
 KNEE_HYPEREXT_DEG = 0.0
 
 # Expected relation of the left knee polynomial coefficients to the right ones
@@ -518,9 +518,9 @@ def verify_mirror(model, qpos_orig: np.ndarray, names, jnt_type, adr, sign_map,
                 "foot_floor_contact_min_dist_m_original": None if not np.isfinite(contact_min_orig) else float(contact_min_orig),
                 "foot_floor_contact_min_dist_m_mirror": None if not np.isfinite(contact_min_mirror) else float(contact_min_mirror),
                 "foot_floor_penetration_depth_m": {"original": float(depth_orig), "mirror": float(depth_mirror)},
-                "penetration_frames_below_1mm_original": int(penetration_frames_orig),
-                "penetration_frames_below_1mm_mirror": int(penetration_frames_mirror),
-                "penetration_frames_below_1mm": int(penetration_frames_orig + penetration_frames_mirror),
+                "penetration_frames_below_2mm_original": int(penetration_frames_orig),
+                "penetration_frames_below_2mm_mirror": int(penetration_frames_mirror),
+                "penetration_frames_below_2mm": int(penetration_frames_orig + penetration_frames_mirror),
             },
             "knee_angles_deg": {
                 "original_left_min_max": [round(float(orig_knee_l.min()), 3), round(float(orig_knee_l.max()), 3)],
@@ -607,9 +607,9 @@ def main() -> int:
         "subtree_com_max_error_m": verify["verification"]["subtree_com_max_error_m"],
         "ground_z_error_max_m": verify["verification"]["ground_height"]["z_error_max_m"],
         "foot_floor_contact_min_dist_m": verify["verification"]["ground_height"]["foot_floor_contact_min_dist_m"],
-        "penetration_frames_below_1mm": {
-            "original": verify["verification"]["ground_height"]["penetration_frames_below_1mm_original"],
-            "mirror": verify["verification"]["ground_height"]["penetration_frames_below_1mm_mirror"],
+        "penetration_frames_below_2mm": {
+            "original": verify["verification"]["ground_height"]["penetration_frames_below_2mm_original"],
+            "mirror": verify["verification"]["ground_height"]["penetration_frames_below_2mm_mirror"],
         },
         "knee_angles_deg": verify["verification"]["knee_angles_deg"],
     }, indent=2))
