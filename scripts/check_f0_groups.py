@@ -48,9 +48,22 @@ POSTURE_NPZ = "runs/phase1/BWA6_knee80/seed0.npz"
 POSTURE_FRAMES = (60, 160)
 
 
-def _postures():
-    z = np.load(POSTURE_NPZ)
-    return [np.array(z["c_qpos"][k], copy=True) for k in POSTURE_FRAMES]
+def _postures(model):
+    """Two different joint postures to evaluate the force ratios on.
+
+    Uses the recorded mid-gait postures when the capture file is present; a
+    clean checkout without ``runs/`` falls back to the model's default pose plus
+    a fixed joint offset so the gate stays self-contained.
+    """
+    import os
+
+    if os.path.exists(POSTURE_NPZ):
+        z = np.load(POSTURE_NPZ)
+        return [np.array(z["c_qpos"][k], copy=True) for k in POSTURE_FRAMES]
+    q0 = np.array(model.qpos0, copy=True)
+    q1 = q0.copy()
+    q1[7:] += np.linspace(-0.25, 0.25, model.nq - 7)
+    return [q0, q1]
 
 
 def _forces(model, qpos, act_value: float) -> np.ndarray:
@@ -70,7 +83,7 @@ def main() -> int:
     model = env_model(bundle.env)
     names = [mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_ACTUATOR, i) for i in range(model.nu)]
     groups = muscle_groups(model)
-    qposes = _postures()
+    qposes = _postures(model)
 
     print("== 1. grouping completeness / exclusivity ==")
     all_idx: list[int] = []

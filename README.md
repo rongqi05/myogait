@@ -6,6 +6,13 @@
 
 参考运动有两个来源：公开数据集（CMU / KIT）的 AMASS 轨迹，以及从真实患者 C3D 重定向来的轨迹（StrokePiG）。后者用于回答"患者动作能不能进这个平台"，前者用于在没有患者数据干扰时做肌力和辅助的对照。
 
+## 系统总体架构与工作流程
+
+![系统总体架构与工作流程图](docs/flowchart.png)
+
+最近一次微调策略（`residual v2 u100`，`BWA6_knee80`，seed 106，6.75 s `clip_end`，前进 1.88 m、最大侧偏 0.31 m）
+的行走 demo：`reports/video/best_finetuned_walk_1080p.mp4`。
+
 ## 目前做到哪里
 
 | 实验 | 固定条件 | 结果 |
@@ -23,57 +30,46 @@
 | 重定向修复：三次尝试 | ①GMR 后膝角幅值校准（0/50/100 %）②拟合 stage2_iters 80→300 ③换 retargeting_method=smpl；均冻结策略、3 种子 | ①左膝跟踪 0.64→0.85 但回放左足抬升 53→83 mm、侧偏 0.13→0.32 m；②形状不变振幅略降；③右膝形状相关变成 −0.21。**关键修正：左膝本已接近患者（回放 55–59° vs 58.8°），真正矛盾是右膝过屈（参考 8.9°、回放 39–42°、患者 19.3°），属策略跟踪问题** |
 | 只换参考的配对回放（旧参考 vs 修好的参考） | `TVC03/BWA6` 与 `BWA6_knee80`（膝 ROM 8.90→17.61°）；官方 `checkpoint_12500` 冻结；种子 0–7、stochastic、8 s/800 步；同一批患者支撑窗口 + 回放自身接触两种口径 | **保真度上去、平衡没了**。走完的两个配对种子里承重期膝变化 23.29→19.14°（患者 16.6，距离 6.68→2.54°），但最伸直 0.766→0.782 s 没改善（患者 0.47）；完成率 **8/8→2/8**，6 个回合约 2 s 侧向跌倒，侧偏 1.52–1.62 s 就越过 0.35 m。**安慰剂对照**（只换上肢、膝回基线）8/8 走完 → 归因于膝。确定性模式下基线也倒（2.86 s），说明裕度本来就薄 |
 | 右膝逐层定位（患者 / SMPL-H / GMR / 回放） | `TVC03/BWA6`；四层放到**同一批患者支撑期窗口**；只比与零位无关的量；足底高度另用碰撞几何核查 | **损失在 GMR 逆运动学**。承重期内膝变化 患者 **16.6°** → SMPL-H **14.2°（86 %）** → GMR **5.2°（31 %）** → 回放 22.1°；最伸直时刻 0.47 → 0.50 → **0.79** s。**撤回**上一版"参考右脚不落地"：那是 site 点比足底几何高 29–43 mm 造成的假象，几何量下右脚贴地（中位 0 mm）、整段只需固定 +4.6 mm 抬升。据此 σ=10→25 未启动，下一步改 GMR 的膝相对屈伸约束 |
-| 策略微调尝试（三次，均未达标） | 都从官方 `checkpoint_12500` 续训 100 update、64 envs×20 步、minibatch 8、F0 全 1.0、无拐杖、官方终止条件；① 参考 `BWA6`，唯一变量是学习率；② 参考 `BWA6`，奖励里加右膝跟踪 gate（σ=10°，λ=0 / 0.15）；③ 只换成修好的参考 `BWA6_knee80` | ① 官方 lr **1/3**，lr 5e-5 **3/3** 走完但左右膝差 **23.8° vs 25.0°**（种子间 SD 1.8–6.8°，分辨不出）② 8 种子配对右膝 RMSE **26.40 → 26.36°（−0.14 %，目标 −20 %）**、完成率 8/8→7/8、承重期最小屈角 1.06°→1.12° ③ 完成率 **2/8 → 2/8**、完成回合承重期膝变化 **19.14 → 23.20°**（患者 16.6°）、时序判据 0.313→0.323 s。三次跌倒都聚在 **~1.9–2.6 s 的第一次支撑转换**。详见 [策略微调尝试总览](reports/policy_finetune_attempts.md) |
+| 策略微调尝试（三次，均未达标） | 都从官方 `checkpoint_12500` 续训 100 update、64 envs×20 步、minibatch 8、F0 全 1.0、无拐杖、官方终止条件；① 参考 `BWA6`，唯一变量是学习率；② 参考 `BWA6`，奖励里加右膝跟踪 gate（σ=10°，λ=0 / 0.15）；③ 只换成修好的参考 `BWA6_knee80` | ① 官方 lr **1/3**，lr 5e-5 **3/3** 走完但左右膝差 **23.8° vs 25.0°**（种子间 SD 1.8–6.8°，分辨不出）② 8 种子配对右膝 RMSE **26.40 → 26.36°（−0.14 %，目标 −20 %）**、完成率 8/8→7/8、承重期最小屈角 1.06°→1.12° ③ 完成率 **2/8 → 2/8**、完成回合承重期膝变化 **19.14 → 23.20°**（患者 16.6°）、时序判据 0.313→0.323 s。三次跌倒都聚在 **~1.9–2.6 s 的第一次支撑转换**。详见 策略微调尝试总览 |
 
 20 s 的“不跌倒”和“沿直线保持在阈值内”分别统计。当前 0.35 m 侧偏上限是本仓库预设的工程验收线，尚未用临床数据确定。上表的连续行走与减力实验采用不同参考，数值不能作为同一组配对比较。减力后尚未训练适应策略；跌倒结果反映冻结正常策略受到损伤参数扰动后的反应，不能直接称为偏瘫步态。
 
-逐种子原始表与运行时产物保存在本地 `runs/`（不入库，命令见各报告）；写好的报告与图在 `reports/`。验收参数与指标定义见 [`configs/eval_walk.json`](configs/eval_walk.json)。
+逐种子原始表与运行时产物保存在本地 `runs/`（不入库）；历史实验报告与图已清理，`reports/` 只保留视频 demo。验收参数与指标定义见 [`configs/eval_walk.json`](configs/eval_walk.json)。
 
 ## 代码和数据
 
 | 路径 | 用途 |
 | --- | --- |
-| `scripts/_env_builder.py` | 加载上游 checkpoint、建立 MuJoCo 环境，按解剖分组缩放肌力 |
-| `scripts/eval_walk.py` | 单回合、单次 reset 回放；记录结束原因、速度、侧偏、足滑及肌肉/状态量 |
-| `scripts/check_f0_groups.py` | 检查肌肉分组和 \(F_0\) 缩放对象 |
-| `scripts/run_f0_ablation.sh` | 顺序运行上肢、下肢和旧语义减力对照 |
-| `scripts/train_straight_bounded.sh` | 8 GB 显存配置的训练试验入口；仓库目前采用的主要结果来自官方 checkpoint |
-| `crutch_robot.xml` | 拐杖机器人模型：全向底盘（X/Y slide + yaw hinge，仅阻尼）、1.00 m 支撑杆、Ø64 mm 球形把手（球心即握点，z = 1.30 m）、两条软 connect 握持约束、力/力矩与底盘位姿传感器 |
-| `env_step_snippet.py` | 底盘随行控制、辅助模式切换、握点对齐、力传感与最小验收；`python env_step_snippet.py` 可跑自检 |
-| `scripts/crutch_env.py` | 把 `crutch_robot.xml` 挂进人体 MuJoCo 场景（`mount` / `layout` / `reach`），并保证策略观测与动作维度不变 |
-| `scripts/run_crutch_baseline.py` | 完整肌力持杖基线：标定握点、四组条件（无拐杖 / 随行不握持 / 左握 / 右握）、逐种子指标与三组并排视频 |
-| `scripts/patient_gait_reference.py` | 患者 Excel 步态周期表与原始 C3D 对齐，判定患侧并核对 `SubNN ↔ TVCnn` 编号 |
-| `scripts/import_patient_c3d.py` | C3D → SMPL-H 拟合 → GMR 重定向 → 规范化为朝向 0、起点在原点的参考，并写入 `eval_walk.py` 读的 AMASS 缓存 |
-| `scripts/patient_three_layer.py` | 把 ① 原始 C3D、② 重定向参考、③ 实际回放分开统计，判断偏离最先出现在哪一层 |
-| `scripts/analyze_side_force.py` | 按解剖分组统计患侧/健侧的肌肉力与激活，输出不对称指数、逐条肌肉表，以及参考/实际的运动学不对称对照 |
-| `scripts/calibrate_reference.py` | 重定向后逐关节幅值/偏置校准，把参考关节角映射到患者同类角度量；支持强度插值 |
-| `scripts/retarget_stage_audit.py` | 同一"关节位置夹角"在 C3D / SMPL 拟合 / MyoFullBody 参考三段各算一次，给出幅值损失定位与纯幅值校准上限 |
-| `scripts/left_foot_slip_split.py` | 用逐帧原始竖直力把每周期前移分成承重滑移/低空蹦步/正常摆动，并报告各类的高度与力 |
-| `scripts/step_alignment.py` | 逐步对照：落脚点间距、承重滑移、骨盆前移，以及右膝承重/摆动相位的参考-回放差 |
-| `scripts/render_left_foot_side.py` | 固定机位侧视渲染左足最长承重区间，逐帧叠加 heel/toe x 与竖直力 |
-| `scripts/playback_contact_audit.py` | 用回放记录的接触力核对足着地事件（对比速度阈值判据）并检查参考是否按真实时间播放 |
-| `scripts/reference_layer_audit.py` | 把 C3D 标记 / SMPL-H 拟合 / MyoFullBody 参考 / 回放四层用同一个"关节位置膝夹角"度量，核对步态事件并输出与零点无关的不对称指标 |
-| `scripts/render_layer_compare.py` | 同一时间戳并排渲染 C3D、SMPL-H 拟合、MyoFullBody 参考三视图 |
-| `scripts/_smpl_fk.py` | 纯 numpy 的 SMPL-H 前向运动学，用来把拟合结果还原成关节位置 |
-| `scripts/knee_phase_alignment.py` | 用真实足着地事件把患者/参考/回放膝角切成支撑期与摆动期，判断不对称发生在哪一段 |
-| `scripts/train_patient_finetune.sh` | 从官方 checkpoint 续训患者参考的入口；单卡 64 envs、可调 lr，含残差网与 GMR 缓存配置；`EXTRA_ARGS` 可追加任意 Hydra 覆盖项（唯一的通用出口，主流程不再内建实验性开关） |
-| `scripts/right_knee_samewindow.py` | 把患者 / SMPL-H / GMR / 回放放到同一批患者支撑期窗口上，量承重期内膝变化与"着地后到最伸直的时间"，定位损失发生在哪一层 |
-| `scripts/publish_reference_variant.py` | 把 C3D 缓存里的重定向变体规范化后发布到 AMASS 缓存的新 key，附 provenance（源/输出 sha256、朝向、原点）；拒绝覆盖没有 provenance 的既有文件 |
-| `scripts/verify_reference_loading.py` | 按内容证明评估入口加载的是哪条参考：把环境里的 `traj.data.qpos` 与磁盘候选逐元素比对，打印路径、sha256、帧数、右膝 ROM |
-| `scripts/analyze_reference_fix.py` | 配对回放分析：患者窗口与自身接触两种承重期口径、完成率与跌倒时刻、按参考朝向拆分的侧向/前向偏离起点 |
-| `scripts/make_placebo_reference.py` | 生成安慰剂参考（基线姿态 + 只借新参考的上肢关节），用于判断 IK 的附带改动是否是跌倒原因 |
-| `scripts/retarget_knee_relative.py` | 在 GMR 的 mink IK 任务表里追加一个只作用于 `knee_angle_r` 的 `PostureTask`，目标为"相对着地时的屈伸变化"，写出新的缓存名，不改现有参考 |
-| `scripts/compare_reference_variants.py` | 把重定向变体与基线放到同一套判据上打分：承重期膝变化、最伸直时刻、脚贴地比例、穿地、趾端位移、左膝 |
-| `scripts/reference_foot_clearance.py` | 用 `mj_geomDistance` 量足底碰撞几何到地面的最小距离；从已知支撑帧估计整段固定竖直偏移并验证"只改根高度不动膝角" |
-| `scripts/right_knee_stance_layers.py` | 把患者 C3D / GMR 参考 / 冻结回放按各自的右足着地事件对齐，比较承重期内的膝角变化；输出原始角与去均值两版图、ROM 与"最伸直的时刻"表，并量出各层脚是否真的落地 |
-| `scripts/gate_selfcheck.py` | 训练前验证：λ=0 与改动前逐位一致、可控输入的 factor 表、奖励记账自洽、离线作用到已有回放并标出扣分最大帧（**需先打补丁**，否则脚本会直接报错退出） |
-| `scripts/analyze_right_knee_ab.py` | A/B 逐种子指标（同时间戳同关节 RMSE、承重/摆动分期、ROM、代偿项）与汇总 CSV/JSON |
-| `scripts/plot_right_knee_ab.py` | 主图（参考/A/B 同一时间轴 + A/B 右足竖直力）与全种子补充图 |
-| `scripts/render_right_knee_ab_video.py` | 参考 / A / B 三画面同机位同速并排视频，逐帧显示时间、右膝角与承重状态 |
-| `scripts/analyze_knee80_finetune.py` | 冻结组与微调组的配对分析：两个承重期膝角口径、完成率与跌倒时刻、只比双方共同覆盖的窗口、趋势行与对照图 |
-| `scripts/render_knee80_finetune_video.py` | 参考 / 冻结 / 微调三栏同机位同物理时钟视频，逐帧叠时间、右膝角、支撑状态，结束后标注结束原因 |
-| `scripts/render_hd.py` | 用已存 `qpos` 在更大缓冲上重渲高清视频（不是放大原片）；预设复现原有相机与叠加层 |
-| `patches/0001-mimic-reward-single-joint-gate.patch` | `MimicReward` 单关节跟踪 gate 的补丁（`external/` 不入库），配 `patches/apply_mimic_gate.sh` 幂等应用/回退 |
+| `scripts/_env_builder.py` | 加载上游 checkpoint、建立 MuJoCo 环境，按解剖分组缩放肌力（`gainprm[:, 2]`） |
+| `scripts/eval_walk.py` | 单回合、单次 reset 回放；记录结束原因、速度、侧偏、足滑、肌肉/状态量，可选视频 |
+| `scripts/eval_residual.py` | 残差策略评估（复用 `eval_walk.rollout`），支持 `--f0_left_lower` |
+| `scripts/residual_policy.py` | 残差策略、19 维特征、下肢 80 维动作掩码、checkpoint 读写 |
+| `scripts/residual_ppo.py` | 残差 PPO 目标与更新 |
+| `scripts/mjx_env.py` | MJX（GPU/warp）并行环境与纯 JAX 特征 |
+| `scripts/train_residual_mjx.py` | MJX 并行残差训练入口 |
+| `scripts/train_residual_ppo.py` | CPU 残差 PPO 训练入口 |
+| `scripts/check_residual_identity.py` | 零残差恒等 Gate |
+| `scripts/check_c2_features.py` | 触地特征（`w_L, w_R`）实测 Gate |
+| `scripts/test_residual_ppo_step.py` | PPO 单步单测 Gate |
+| `scripts/check_mjx_features.py` | MJX 特征一致性与 α=0.70 力学校验 Gate |
+| `scripts/check_f0_groups.py` | 肌肉分组与 F0 缩放物理校验 Gate |
+| `scripts/summarize_c2.py` | 32 种子（或任意）评估汇总（Wilson CI、右膝指标） |
+| `scripts/diagnose_c2_failure.py` | 跌倒/首支撑期横向速度/载荷分布诊断 |
+| `scripts/render_hd.py` | 用已存 `qpos` 重渲高清视频 |
+| `scripts/run_c2_eval.sh` | C2 32 种子评估矩阵入口 |
+| `scripts/run_f0_ablation_fixed.sh` | F0 单侧减力对照（固定语义） |
+| `scripts/verify_reference_loading.py` | 核对评估入口加载的参考轨迹 |
+| `scripts/patient_gait_reference.py` | 患者 Excel 步态周期表与 C3D 对齐，筛查可用病例 |
+| `scripts/import_patient_c3d.py` | C3D → SMPL-H → GMR 重定向 → AMASS 缓存 |
+| `scripts/_smpl_fk.py` | 纯 numpy SMPL-H 前向运动学 |
+| `scripts/retarget_knee_relative.py` | 在 GMR IK 中加入相对膝角任务（生成 `BWA6_knee80`） |
+| `scripts/calibrate_reference.py` | 参考关节幅值/偏置校准 |
+| `scripts/publish_reference_variant.py` | 发布带 provenance 的参考变体到 AMASS 缓存 |
+| `scripts/crutch_env.py` | 把 `crutch_robot.xml` 挂进人体 MuJoCo 场景 |
+| `scripts/run_crutch_baseline.py` | 完整肌力持杖基线（无拐杖 / 随行 / 左握 / 右握） |
+| `scripts/train_patient_finetune.sh` | 从官方 checkpoint 续训患者参考的训练入口 |
+| `crutch_robot.xml` | 拐杖机器人模型（全向底盘、支撑杆、球把手、握持 connect 约束） |
+| `env_step_snippet.py` | 底盘随行控制、辅助模式切换、握点对齐与自检 |
 
 拐杖机器人可以通过 `scripts/crutch_env.py` 接入人体场景：拐杖以 `crutch/` 前缀挂到人体 spec 下，删除演示假手并按真实手部重建两条软连接，人体与拐杖共用同一 `MjModel` / `MjData`（合并后 `nq/nv/nu = 92/91/356`，人体仍在 `qpos[0:89]` / `ctrl[0:354]`）。观测与动作维度保持不变，同一参考帧下与纯人体模型的观测和策略动作逐元素相同。握持用 `connect`（球铰），只传力不传力矩。
 
@@ -193,12 +189,8 @@ export PYTHONPATH="$PWD/external/MuscleMimic:$PWD/scripts"
   结果而非数值问题。
 
 逐回合数据在本地 `runs/crutch_baseline/results_all.csv`；带三色握点标记的侧视闭合检查在
-`reports/video/crutch_closure_seed0.mp4`（视频不进仓库，需要时本地重跑），Δz/Fz 曲线在
-[`reports/figures/closure_traces_seed0.png`](reports/figures/closure_traces_seed0.png)；
-三格并排与分镜在 `runs/crutch_baseline/`（未提交）。
-
-仓库里只提交 `reports/*.md` 和 `reports/figures/` 中的报告与图；`runs/`、`reports/video/`
-以及各类逐种子 JSON/CSV 原始输出都是本地运行产物，不进仓库（需要时按报告里的命令重跑）。
+`reports/video/crutch_closure_seed0.mp4`；三格并排与分镜在 `runs/crutch_baseline/`（未提交）。
+`runs/`、`reports/video/` 以及各类逐种子 JSON/CSV 原始输出都是本地运行产物，不进仓库。
 
 ```bash
 export PYTHONPATH="$PWD/external/MuscleMimic:$PWD/scripts"
@@ -397,12 +389,11 @@ Stage II 前 150 帧损失也逐位相同），所以形状求解不是迭代预
 ## 患侧/健侧肌肉输出对比（100 % 肌力）
 
 > **前提待确认。** 本节所有"患侧/健侧"标签都来自 `paretic_side_from_c3d`，而
-> [参考逐层审计](reports/reference_layer_audit.md) 发现该判定与运动学证据矛盾：站姿右膝屈 43°
+> 参考逐层审计 发现该判定与运动学证据矛盾：站姿右膝屈 43°
 > 且右膝 ROM 只有左侧的 45 %，同时左足存在拖趾。**在确认临床侧别之前，本节的不对称数值不应引用。**
 
 问题：让两侧 F0 都等于 1.0 的模型去模仿偏瘫步态时，患侧肌肉出力与健侧差多少；换成更严重的参考又会怎样。
-完整推导与表格见 [`reports/side_force_hemiparetic.md`](reports/side_force_hemiparetic.md)，图见
-`reports/figures/side_force.png`，脚本 `scripts/analyze_side_force.py`。
+逐肌肉表的原始输出保存在本地 `runs/side_force/`。
 
 ```bash
 export PYTHONPATH="$PWD/external/MuscleMimic:$PWD/scripts"
@@ -452,7 +443,7 @@ export PYTHONPATH="$PWD/external/MuscleMimic:$PWD/scripts"
 为了让回放更像患者步态，对官方策略做过三次**带对照的等预算微调**：每次 100 updates × 64 envs ×
 20 steps/env（128k transitions）、minibatch 8，都从官方 `checkpoint_12500` 续训，F0 全 1.0、无拐杖。
 三次都没达标。设定、逐种子结果、判定与"为什么不再加训练预算"合并记录在
-[**策略微调尝试总览**](reports/policy_finetune_attempts.md)。
+**策略微调尝试总览**。
 
 | # | 尝试 | 唯一变量 | 结果 | 判定 |
 | --- | --- | --- | --- | --- |
@@ -460,11 +451,10 @@ export PYTHONPATH="$PWD/external/MuscleMimic:$PWD/scripts"
 | 2 | 右膝跟踪奖励单因素 A/B | 奖励加右膝 gate（λ 0 / 0.15，σ = 10°） | 8 种子配对右膝 RMSE **−0.14 %**（目标 −20 %），完成率 8/8→7/8 | **未达标，改动已撤回** |
 | 3 | 修好参考（`knee80`）上的短程微调 | 只换训练参考 | 完成率 **2/8 → 2/8**，承重期膝变化 **19.14° → 23.20°**（患者 16.6°） | 未达标 |
 
-图：[尝试 1 对照](reports/figures/finetune_patient.png) ·
-[尝试 2 主图](reports/figures/right_knee_ab_seed0.png) / [全种子](reports/figures/right_knee_ab_allseeds.png) / [并排视频](reports/video/right_knee_ab_seed0.mp4) ·
-[尝试 3 右膝对照](reports/figures/knee80_finetune_knee.png) / [seed 0 视频](reports/video/knee80_seed0.mp4) / [seed 1 视频](reports/video/knee80_seed1.mp4)
+图：尝试 1 对照 ·
+尝试 2 主图 / 全种子 / 并排视频 ·
+尝试 3 右膝对照 / seed 0 视频 / seed 1 视频
 
-![knee80 参考上的三次对照之一：患者 / 参考 / 冻结 / 微调](reports/figures/knee80_finetune_knee.png)
 
 三条可直接引用的结论：
 
@@ -481,9 +471,8 @@ export PYTHONPATH="$PWD/external/MuscleMimic:$PWD/scripts"
 ## 参考逐层审计：重定向其实是忠实的
 
 上一节把微调失败归因于"参考把不对称翻了号"。这一轮按要求先验证参考本身和步态节奏，
-**那个归因是错的，已撤回**。[完整报告](reports/reference_layer_audit.md)
+**那个归因是错的，已撤回**。完整报告
 
-![逐层审计](reports/figures/reference_layers.png)
 
 原因：旧结论把三个不同基准的量放在一起比（Vicon `LKneeAngles` 导出通道、标记点夹角、
 MyoFullBody `knee_angle_l`）。同一份 C3D 的静态标定试次里，同一个人站着不动时
@@ -508,7 +497,7 @@ MyoFullBody `knee_angle_l`）。同一份 C3D 的静态标定试次里，同一�
 微调版同样。**参考也确认按真实时间播放**：`ref_step` 对仿真时间的斜率恰为 **100.0 帧/秒**，
 无停顿、无跳帧，播到片段末尾。真正的误差是**步幅**——策略前进速度是参考的 1.36 倍（微调 1.54 倍）。
 逐次核对见 `runs/reference_audit/playback_contacts.{json,csv}` 与
-[playback_contacts.png](reports/figures/playback_contacts.png)。
+playback_contacts.png。
 
 步态事件这次用三个独立来源核对过，并**修正了上一轮"这份 C3D 没有 GRF"的错误**：
 运动学通道确实是整列 NaN，但 `ANALOG` 组里有 4 块真实测力台（1000 Hz）。台 1、台 2 的两次着板
@@ -525,13 +514,12 @@ MyoFullBody `knee_angle_l`）。同一份 C3D 的静态标定试次里，同一�
 这些是两种不同形式的异常，不能据此判定临床患侧。**在拿到 `Sub01` 的原始侧别记录前，
 所有"患侧 vs 健侧"数值（含 1–5 % 的肌肉力不对称）都不应引用。**
 
-三视图同帧回放（C3D / SMPL-H / MyoFullBody）：`reports/video/TVC03_layers.mp4`，
-静帧 `reports/figures/reference_layers_keyframes.png`。
+三视图同帧回放（C3D / SMPL-H / MyoFullBody）：`reports/video/TVC03_layers.mp4`。
 
 ### 重定向修复：三次尝试都没解决主要矛盾
 
 按代价从低到高做了三次，每次只改一处，同一套验收（冻结策略、3 种子、6.76 s）。
-[完整记录](reports/retarget_fix_attempts.md) · [图](reports/figures/calibration_step_a.png)
+完整记录 · 图
 
 | 尝试 | 改动 | 结果 |
 | --- | --- | --- |
@@ -560,7 +548,6 @@ MyoFullBody `knee_angle_l`）。同一份 C3D 的静态标定试次里，同一�
 
 膝的振幅只剩患者的一半，而脚的路径反而被保留。逐段量化后定位到具体函数：
 
-![链路三段](reports/figures/retarget_stages.png)
 
 | 段 | 髋 左/右 | 膝 左/右 | 足端竖直幅度 左/右 |
 | --- | --- | --- | --- |
@@ -578,13 +565,13 @@ MyoFullBody `knee_angle_l`）。同一份 C3D 的静态标定试次里，同一�
 改法按代价排序：**A** 在 `canonicalize` 之后加逐关节幅值/偏置校准（左膝 RMSE ≤10.5°、踝幅度不降）；
 **B** 补姿态先验/提高膝踝标记权重修右膝形状（振幅 ≥25°、相关 ≥0.8、左髋保持 ≥40°）；
 **C** 必要时换 `retargeting_method=smpl`；**D** `offset_to_ground` 的硬编码地面偏移与 4 帧时序偏移。
-细节与判据见 [reports/retargeting_audit.md](reports/retargeting_audit.md)。
+细节与判据见本地运行记录。
 
 ### 逐步对照：距离花在哪里，右膝在哪丢
 
 只做一个实验，把每一步的距离和姿态对上（事件用接触力判，同侧相邻着地为一个周期）。
-[报告 §6](reports/reference_layer_audit.md) · [距离图](reports/figures/step_alignment.png) ·
-[左足分解图](reports/figures/left_slip_split.png) · [侧视视频](reports/video/left_foot_side.mp4)
+报告 §6 · 距离图 ·
+左足分解图 · 侧视视频
 
 三段回放都比参考走得远（2.32–2.96 m 对 1.92 m）。把左足每帧的前向增量**按该帧原始竖直力**分类
 （承重 >20 N / 卸载但离地 ≤3 cm / 卸载且离地 >3 cm），9 个周期的平均：
@@ -620,17 +607,17 @@ MyoFullBody `knee_angle_l`）。同一份 C3D 的静态标定试次里，同一�
 A/B 的 checkpoint 不再被任何脚本引用。补丁（`patches/0001-mimic-reward-single-joint-gate.patch`）
 与验证脚本保留作"这条路走不通"的记录。
 
-设定与逐种子结果见 [策略微调尝试总览 §2](reports/policy_finetune_attempts.md)；
-图见 [主图](reports/figures/right_knee_ab_seed0.png)、[全种子](reports/figures/right_knee_ab_allseeds.png)。
+设定与逐种子结果见 策略微调尝试总览 §2；
+图见 主图、全种子。
 
 ### 右膝逐层定位：损失在 GMR 逆运动学，不在拟合、也不在足底高度
 
 不训练，只用已有数据。先把三层各按**自己的**右脚着地/离地事件对齐，再把四层放到**同一批患者
 支撑期窗口**上逐层量；最后用**足底碰撞几何**单独核查脚是否真的落地。
-[报告](reports/right_knee_layers.md) · [原始角图](reports/figures/right_knee_layers_raw.png) ·
-[去均值图](reports/figures/right_knee_layers_detrended.png) ·
-[同一窗口四层图](reports/figures/right_knee_samewindow.png) ·
-[足底间隙图](reports/figures/reference_foot_clearance.png)
+报告 · 原始角图 ·
+去均值图 ·
+同一窗口四层图 ·
+足底间隙图
 
 同一批患者窗口（0.25–1.48 / 2.02–3.32 / 3.78–4.77 / 5.49–6.49 s）下：
 
@@ -673,8 +660,8 @@ A/B 的 checkpoint 不再被任何脚本引用。补丁（`patches/0001-mimic-re
 不训练。同一个官方 `checkpoint_12500`、种子 0–7、stochastic、起始帧 0、完整肌力、无拐杖，
 **唯一变量是参考文件**。先按内容（不是路径）证明加载的是新文件：两条参考都与环境里持有的
 `traj.data.qpos` 逐元素比对，加载器报告的路径一致，环境内右膝 ROM 分别是 **8.90° / 17.61°**。
-[报告](reports/reference_fix_replay.md) · [seed 0 图](reports/figures/reference_fix_seed0.png) ·
-[逐种子图](reports/figures/reference_fix_perseed.png)
+报告 · seed 0 图 ·
+逐种子图
 
 | 臂 | 完成率 | 承重期膝变化 | 最伸直时刻 | 前进 | 最大侧偏 |
 | --- | --- | --- | --- | --- | --- |
@@ -705,8 +692,8 @@ A/B 的 checkpoint 不再被任何脚本引用。补丁（`patches/0001-mimic-re
 这是在 `BWA6_knee80`（膝 ROM 17.61°，已核对 sha256 `2d9117c5…`、676 帧 / 10 ms）上按事先固定的判据
 做的第三次微调：完成率 **2/8 → 2/8**，完成回合承重期膝变化 **19.14° → 23.20°**（患者 16.6°），
 时序判据 0.313 → 0.323 s，第 50 次与第 100 次等价。设定、逐种子表与图见
-[策略微调尝试总览 §3](reports/policy_finetune_attempts.md) 与
-[右膝对照图](reports/figures/knee80_finetune_knee.png)。
+策略微调尝试总览 §3 与
+右膝对照图。
 
 ## 接下来的实验
 

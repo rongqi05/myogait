@@ -10,8 +10,7 @@ Reads the per-seed ``stochastic_seed*.json/npz`` written by ``eval_walk.py``
   seeds;
 * mean forward distance and lateral deviation;
 * right-knee stance excursion and touchdown-to-most-extended time (own contact
-  intervals via ``analyze_reference_fix``), for the episodes that reached a
-  stance cycle;
+  intervals, self-contained), for the episodes that reached a stance cycle;
 * residual usage stats when available (``residual_rms_mean``,
   ``residual_saturation_fraction``).
 
@@ -43,9 +42,59 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
     return (max(0.0, centre - half), min(1.0, centre + half))
 
 
-def _knee_stats(npz_path: Path, knee_adr: int) -> dict:
-    from analyze_reference_fix import own_contact_stats, stance_mask_force
+FORCE_N = 20.0
+MERGE_GAP_S = 0.15
+MIN_STANCE_S = 0.10
 
+
+def _episodes(mask, dt, gap_s=0.0, min_s=0.0):
+    idx = np.flatnonzero(mask)
+    if not len(idx):
+        return []
+    runs, start, prev = [], idx[0], idx[0]
+    for k in idx[1:]:
+        if k != prev + 1:
+            runs.append([start, prev])
+            start = k
+        prev = k
+    runs.append([start, prev])
+    if gap_s > 0:
+        merged = [runs[0]]
+        for s, e in runs[1:]:
+            if (s - merged[-1][1]) * dt <= gap_s:
+                merged[-1][1] = e
+            else:
+                merged.append([s, e])
+        runs = merged
+    return [(s, e) for s, e in runs if (e - s + 1) * dt >= min_s]
+
+
+def _stance_mask(force: np.ndarray, dt: float) -> np.ndarray:
+    mask = np.zeros(len(force), bool)
+    for a, b in _episodes(force > FORCE_N, dt, MERGE_GAP_S, MIN_STANCE_S):
+        mask[a : b + 1] = True
+    return mask
+
+
+def _own_contact_stats(knee: np.ndarray, mask: np.ndarray, fps: float) -> dict:
+    """Knee excursion and time-to-most-extended over the replay's own stance cycles."""
+    c = np.asarray(mask, bool)
+    hs = np.flatnonzero(~c[:-1] & c[1:]) + 1
+    to = np.flatnonzero(c[:-1] & ~c[1:]) + 1
+    ranges, times = [], []
+    for a, b in zip(hs[:-1], hs[1:]):
+        toes = to[(to > a) & (to < b)]
+        if not len(toes) or (b - a) < 30:
+            continue
+        seg = knee[a : int(toes[0]) + 1]
+        ranges.append(float(seg.max() - seg.min()))
+        times.append(float(np.argmin(seg)) / fps)
+    return {"ranges": ranges, "times": times, "n": len(ranges),
+            "range_mean": float(np.mean(ranges)) if ranges else float("nan"),
+            "time_mean": float(np.mean(times)) if times else float("nan")}
+
+
+def _knee_stats(npz_path: Path, knee_adr: int) -> dict:
     d = np.load(npz_path)
     if "contact_right_force" not in d.files:
         return {}
@@ -53,8 +102,8 @@ def _knee_stats(npz_path: Path, knee_adr: int) -> dict:
     if q.shape[0] < 30:
         return {}
     knee = q[:, knee_adr]
-    mask = stance_mask_force(np.asarray(d["contact_right_force"], float), 0.01)
-    st = own_contact_stats(knee, mask, 100.0)
+    mask = _stance_mask(np.asarray(d["contact_right_force"], float), 0.01)
+    st = _own_contact_stats(knee, mask, 100.0)
     return {"knee_range_deg": float(np.degrees(st["range_mean"])) if st["n"] else float("nan"),
             "knee_time_s": st["time_mean"], "n_cycles": st["n"]}
 
