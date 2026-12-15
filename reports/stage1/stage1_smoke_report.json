@@ -1,0 +1,116 @@
+{
+  "stage": 1,
+  "local_smoke": {
+    "num_envs": 64,
+    "rollout_len": 32,
+    "updates": 5,
+    "epochs": 2,
+    "minibatches": 8,
+    "mirror_prob": 0.5,
+    "lambda_pre": 0.02,
+    "xla_preallocate": false,
+    "wall_s": 74.9,
+    "peak_gpu_memory_used_mb": 1564,
+    "peak_gpu_memory_used_gib": 1.527,
+    "all_finite": true,
+    "last_update": {
+      "update": "5",
+      "loss": "4.7929",
+      "pg_loss": "-0.083",
+      "vf_loss": "9.7418",
+      "entropy_mean": "0.0",
+      "pre_act_reg": "0.005",
+      "approx_kl": "0.02304",
+      "clip_frac": "0.207",
+      "explained_var": "-0.0654",
+      "mu_rms": "0.01306",
+      "param_mu_rms": "0.01423",
+      "std_mean": "0.49994",
+      "ctrl_saturation_fraction": "0.0",
+      "ctrl_saturation_upper": "0.0",
+      "ctrl_saturation_lower": "0.0",
+      "action_mean": "0.4996",
+      "reward_mean": "0.4793",
+      "termination_rate": "0.0142",
+      "terminated_rate": "0.0127",
+      "episodes_done": "29",
+      "mean_episode_duration_s": "0.912",
+      "wall_s": "35.0",
+      "reward_joint_pos": "0.1042",
+      "reward_joint_vel": "0.4086",
+      "reward_upright": "0.2167",
+      "reward_heading": "0.6441",
+      "reward_local_pos": "0.7224",
+      "reward_local_vel": "0.3814",
+      "reward_contact": "0.3858",
+      "reward_alive_height": "0.6469",
+      "reward_penalty_act_sq": "0.2931",
+      "reward_penalty_act_smooth": "0.0863"
+    },
+    "checkpoint": "runs/stage1_smoke/hemi_policy.npz",
+    "eval_closed_loop": {
+      "beta_0": {
+        "n_episodes": 2,
+        "n_completed": 0,
+        "completion_rate": 0.0,
+        "wilson95": [
+          0.0,
+          0.6576
+        ],
+        "median_survival_s": 0.7,
+        "ctrl_saturation_fraction": 0.0,
+        "ctrl_saturation_upper": 0.0,
+        "ctrl_saturation_lower": 0.0
+      },
+      "beta_1": {
+        "n_episodes": 2,
+        "n_completed": 0,
+        "completion_rate": 0.0,
+        "wilson95": [
+          0.0,
+          0.6576
+        ],
+        "median_survival_s": 0.71,
+        "ctrl_saturation_fraction": 0.0,
+        "ctrl_saturation_upper": 0.0,
+        "ctrl_saturation_lower": 0.0
+      }
+    }
+  },
+  "regression_gates": {
+    "check_residual_identity.py": {
+      "returncode": 0,
+      "elapsed_s": 16
+    },
+    "check_c2_features.py": {
+      "returncode": 0,
+      "elapsed_s": 13
+    },
+    "check_mjx_features.py": {
+      "returncode": 0,
+      "elapsed_s": 24
+    },
+    "test_residual_ppo_step.py": {
+      "returncode": 0,
+      "elapsed_s": 10
+    },
+    "check_mirror_symmetry.py": {
+      "returncode": 0,
+      "elapsed_s": 5
+    },
+    "test_hemi_stage1.py": {
+      "returncode": 0,
+      "elapsed_s": 26
+    }
+  },
+  "stage1_unit_tests": "reports/stage1/stage1_unit_tests.json",
+  "cloud_bundle": {
+    "path": "runs/stage1_cloud/stage1_cloud_bundle.tar.gz",
+    "size_bytes": 50251311,
+    "size_mib": 47.92,
+    "stroke50_npz": 50,
+    "stroke50_canonical_pass": 49,
+    "stroke50_protected_variant_extra": "Stroke50/TVC03/BWA6_knee80",
+    "slow_healthy_unique": 12
+  }
+}

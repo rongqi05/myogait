@@ -1,0 +1,55 @@
+{
+  "squashed_gaussian": {
+    "logdet_max_abs_err": 1.430511474609375e-06,
+    "logp_max_abs_err": 1.9073486328125e-06,
+    "action_in_0_1": true,
+    "extreme_u_finite": true,
+    "entropy_quadrature_vs_grid_max_abs_err": 0.00037279725074768066,
+    "entropy_quad_values": [
+      -0.19318175315856934,
+      -0.17253220081329346,
+      -1.8675605058670044
+    ],
+    "backward_finite_nonzero": true,
+    "ppo_ratio_first_epoch": 1.0,
+    "ppo_ratio_ok": true,
+    "ppo_loss_finite": true,
+    "ppo_grad_finite": true,
+    "pass": true
+  },
+  "mirror_consistency": {
+    "site_xpos_max_error_m": {
+      "l_foot_touch<->r_foot_touch": 0.00046399943895788977,
+      "l_toes_touch<->r_toes_touch": 0.0005347606668837386,
+      "ankle_l<->ankle_r": 0.0005282655215272602,
+      "knee_l<->knee_r": 0.00028551227728625784,
+      "hip_l<->hip_r": 0.00015223047440501023
+    },
+    "site_xpos_max_error_all_pairs_m": 0.0005347606668837386,
+    "subtree_com_max_error_m": 0.0012885598950657152,
+    "compact_obs_mirror_max_abs_err": 5.765468813478947e-08,
+    "obs_lateral": -0.00565626984462142,
+    "obs_vel_lat": -0.07813869416713715,
+    "obs_heading": -0.0003386913740541786,
+    "actuator_perm_involution": true,
+    "actuator_count": 354,
+    "joint_mirror_map_count": 82,
+    "mirrored_obs_layout_joints": 20,
+    "pass": true
+  },
+  "f0_alpha_mjx": {
+    "alpha": 0.7,
+    "n_target_muscles": 40,
+    "active_ratio_left_lower": {
+      "min": 0.699999988079071,
+      "max": 0.699999988079071,
+      "mean": 0.699999988079071
+    },
+    "other_muscles_max_rel_dev": 1.1920928955078125e-07,
+    "passive_shift_max_N": 3.361701965332031e-05,
+    "gainprm_col2_ratio_min": 0.6999999999999998,
+    "gainprm_col2_ratio_max": 0.7000000000000001,
+    "pass": true
+  },
+  "all_pass": true
+}
