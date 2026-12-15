@@ -20,6 +20,7 @@ import numpy as np
 from omegaconf import OmegaConf
 
 from _env_builder import muscle_groups, scale_muscle_groups
+from residual_policy import free_root_body
 
 CHECKPOINT = "artifacts/checkpoints/checkpoint_12500"
 JOINT_NAMES = ("knee_angle_l", "knee_angle_r", "hip_flexion_l", "hip_flexion_r",
@@ -42,11 +43,9 @@ def mjx_index_constants(model) -> dict:
     def site(name):
         return int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, name))
 
-    com_body = int(mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "pelvis"))
-    if com_body < 0:
-        raise RuntimeError("body 'pelvis' not found: cannot locate the whole-body CoM")
+    root_body = free_root_body(model)
     return {
-        "com_body": com_body,
+        "root_body": root_body,
         "qadr": np.asarray([model.jnt_qposadr[jid(n)] for n in JOINT_NAMES], np.int32),
         "vadr": np.asarray([model.jnt_dofadr[jid(n)] for n in JOINT_NAMES], np.int32),
         "knee_r": int(model.jnt_qposadr[jid("knee_angle_r")]),
@@ -60,14 +59,16 @@ def make_features_jax(consts: dict):
     """Return ``features_jax(data, ref_qpos, alpha)`` (batched over a leading axis).
 
     Bit-for-bit the same definition as ``residual_policy.features``: 6 joint
-    angles, 6 joint velocities, (d_y, v_y) of the whole-body CoM relative to the
-    stance foot in the yaw-only heading frame, (w_L, w_R) real foot load shares
-    from the four touch sensors, knee target errors (right, left) and alpha.
+    angles, 6 joint velocities, the lateral (whole-body CoM minus stance foot)
+    offset and the lateral root velocity (both projected on the free-joint
+    body's xmat column 0, i.e. the anatomical-left axis), (w_L, w_R) real foot
+    load shares from the four touch sensors, knee target errors (right, left)
+    and alpha.
     """
     import jax.numpy as jnp
 
     qadr = jnp.asarray(consts["qadr"])
-    com_body = int(consts["com_body"])
+    root_body = int(consts["root_body"])
     vadr = jnp.asarray(consts["vadr"])
     knee_r, knee_l = consts["knee_r"], consts["knee_l"]
     s_lfoot, s_ltoes, s_rfoot, s_rtoes = [int(v) for v in consts["sens"]]
@@ -79,10 +80,6 @@ def make_features_jax(consts: dict):
         angles = q[:, qadr]
         vels = v[:, vadr]
 
-        qw, qx, qy, qz = q[:, 3], q[:, 4], q[:, 5], q[:, 6]
-        yaw = jnp.arctan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
-        c, s = jnp.cos(yaw), jnp.sin(yaw)
-
         sd = data.sensordata
         fz_l = sd[:, s_lfoot] + sd[:, s_ltoes]
         fz_r = sd[:, s_rfoot] + sd[:, s_rtoes]
@@ -91,20 +88,33 @@ def make_features_jax(consts: dict):
         w_l = jnp.where(loaded, fz_l / (total + 1e-6), 0.0)
         w_r = jnp.where(loaded, fz_r / (total + 1e-6), 0.0)
 
-        com = data.subtree_com[:, com_body, :2]
+        com = data.subtree_com[:, root_body, :2]
         feet = jnp.stack([data.site_xpos[:, site_l, :], data.site_xpos[:, site_r, :]], axis=1)
         stance = jnp.where(loaded, jnp.where(w_l >= w_r, 0, 1), jnp.argmin(feet[:, :, 2], axis=1))
         idx = stance[:, None, None]
         foot_xy = jnp.take_along_axis(feet[:, :, :2], idx, axis=1)[:, 0, :]
         d = com - foot_xy
-        d_y = -s * d[:, 0] + c * d[:, 1]
-        v_y = -s * v[:, 0] + c * v[:, 1]
+
+        # anatomical-left axis: column 0 of the root xmat, projected on xy
+        xm = data.xmat[:, root_body, :, :]                      # (B, 3, 3)
+        axis = xm[:, :2, 0]
+        n = jnp.linalg.norm(axis, axis=-1)
+        alt = xm[:, :2, 1]
+        n_alt = jnp.linalg.norm(alt, axis=-1)
+        use_alt = n < 1e-6
+        axis = jnp.where(use_alt[:, None], alt, axis)
+        n = jnp.where(use_alt, n_alt, n)
+        ok = n >= 1e-6
+        lat = jnp.where(ok[:, None], axis / jnp.maximum(n, 1e-6)[:, None],
+                        jnp.array([1.0, 0.0], dtype=q.dtype))
+        d_lat = jnp.sum(d * lat, axis=-1)
+        v_lat = jnp.sum(v[:, :2] * lat, axis=-1)
 
         dk_r = q[:, knee_r] - ref_qpos[:, knee_r]
         dk_l = q[:, knee_l] - ref_qpos[:, knee_l]
         batch = q.shape[0]
         return jnp.concatenate([
-            angles, vels, jnp.stack([d_y, v_y], axis=-1),
+            angles, vels, jnp.stack([d_lat, v_lat], axis=-1),
             jnp.stack([w_l, w_r], axis=-1),
             jnp.stack([dk_r, dk_l, jnp.full((batch,), alpha, dtype=q.dtype)], axis=-1),
         ], axis=-1)
@@ -115,12 +125,26 @@ def make_features_jax(consts: dict):
 def build_mjx_env(motions, num_envs: int = 8, horizon: int = 1000,
                   f0_left_lower: float = 1.0, backend: str = "warp",
                   checkpoint_path: str = CHECKPOINT, start_step: int = 0,
-                  seed: int = 0, eval_terminal: bool = True):
-    """Build a vectorised MJX env (``num_envs`` copies) for residual training.
+                  eval_terminal: bool = False,
+                  start_from_random_step: bool = True):
+    """Build a vectorised MJX env (``num_envs`` copies).
 
     Returns ``(env, consts)`` where ``env`` is the wrapped env
     (VecEnv -> LogWrapper -> AutoResetWrapper) and ``consts`` holds the feature
     index constants read from the (unscaled) CPU model.
+
+    The two flags separate the training convention from the evaluation one:
+
+    ``start_from_random_step``
+        True (training default) resets each episode at a random frame of the
+        sampled reference, which is what the upstream trainer does and what
+        covers the mid-clip state distribution.  False (evaluation) always
+        starts at frame 0.
+    ``eval_terminal``
+        True applies the *validation* terminal-state handler
+        (``mean_site_deviation_threshold = 0.5``); False (training default)
+        keeps the handler the base policy was trained with
+        (``MeanRelativeSiteDeviationWithRootTerminalStateHandler``, 1.0).
     """
     from fullbody._eval_terminal import apply_eval_terminal_defaults
     from loco_mujoco.task_factories import TaskFactory
@@ -135,7 +159,7 @@ def build_mjx_env(motions, num_envs: int = 8, horizon: int = 1000,
     env_params.update(env_name="MjxMyoFullBody", headless=True, horizon=int(horizon),
                       num_envs=int(num_envs), mjx_backend=backend)
     env_params.setdefault("th_params", {})
-    env_params["th_params"]["start_from_random_step"] = False
+    env_params["th_params"]["start_from_random_step"] = bool(start_from_random_step)
     if start_step:
         env_params["th_params"]["fixed_start_conf"] = [0, int(start_step)]
         env_params["th_params"]["random_start"] = False

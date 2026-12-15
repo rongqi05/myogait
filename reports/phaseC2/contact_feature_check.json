@@ -1,0 +1,86 @@
+{
+  "lateral_axis_selftest": {
+    "yaw_deg": 90.0,
+    "velocity_cases": {
+      "pure_forward": {
+        "world_velocity": [
+          1.0,
+          0.0
+        ],
+        "v_lat": 0.0,
+        "expected_v_lat": 0.0,
+        "abs_err": 0.0
+      },
+      "pure_left": {
+        "world_velocity": [
+          0.0,
+          1.0
+        ],
+        "v_lat": 1.0,
+        "expected_v_lat": 1.0,
+        "abs_err": 0.0
+      }
+    },
+    "offset_case": {
+      "d_lat": -0.08507980406284332,
+      "expected_d_lat": -0.08507980315602412,
+      "abs_err": 9.068192030614597e-10,
+      "lat_axis_xy": [
+        0.0,
+        1.0
+      ]
+    },
+    "quaternion_axis_check": {
+      "lat_axis_xy": [
+        -2.2204460492503126e-16,
+        1.0
+      ],
+      "fwd_axis_xy": [
+        1.0,
+        2.2204460492503126e-16
+      ]
+    },
+    "quaternion_axis_abs_err": 2.2204460492503126e-16,
+    "live_quat_vs_xmat_abs_err": 6.320853312979935e-09,
+    "pass": true
+  },
+  "frames": 675,
+  "w_L": {
+    "min": 0.0,
+    "max": 0.9999999995646052,
+    "p10": 0.0,
+    "p50": 0.7151246689633619,
+    "p90": 0.9999999988080215,
+    "mean": 0.6143428072394609
+  },
+  "w_R": {
+    "min": 0.0,
+    "max": 0.9999999993063415,
+    "p10": 0.0,
+    "p50": 0.2848753296154486,
+    "p90": 0.9999999984999002,
+    "mean": 0.3856571913435006
+  },
+  "fz_L_N": {
+    "min": 0.0,
+    "max": 2296.7657605510813
+  },
+  "fz_R_N": {
+    "min": 0.0,
+    "max": 1477.4121975930173
+  },
+  "airborne_fraction": 0.0,
+  "dominant_foot_alternations": 43,
+  "d_lat_m": {
+    "min": -0.15784336626529694,
+    "max": 0.21188096702098846
+  },
+  "v_lat_m_s": {
+    "min": -0.24717724323272705,
+    "max": 0.45246440172195435
+  },
+  "corr_v_lat_world_vx": -0.35290921217800963,
+  "corr_v_lat_world_vy": 0.881535578045713,
+  "sum_when_loaded": 0.9999999985829614,
+  "pass": true
+}

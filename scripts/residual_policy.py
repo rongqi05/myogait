@@ -13,12 +13,21 @@ observation):
 
     0-5    knee / hip / ankle angle, left then right (rad)
     6-11   the same joints' velocities (rad/s)
-    12     d_y   stance-foot lateral offset of the whole-body COM (m, heading frame)
-    13     v_y   its time derivative (m/s)
+    12     d_lat stance-foot lateral offset of the whole-body COM (m, body frame,
+                  positive towards the body's anatomical left)
+    13     v_lat lateral velocity of the root in the same frame (m/s)
     14-15  w_L, w_R  left / right foot vertical load share, from the four foot
                      touch sensors (0, 0 while both feet are in the air)
     16-17  knee target error, right then left (rad, sim minus reference)
     18     alpha  leg-strength multiplier currently applied (F0 factor)
+
+Both lateral quantities are projections on column 0 of the free-joint body's
+``xmat``.  For MyoFullBody that body frame has local x = anatomical *left* and
+local y = *backward* (the pelvis body, which carries the anatomical facing, sits
+at ``euler="1.57 -1.57 0"`` relative to it), so the old hand-rolled
+``-sin(yaw) dx + cos(yaw) dy`` projection was the fore-aft axis, not the lateral
+one.  See ``scripts/check_c2_features.py`` (pure-forward / pure-left velocity
+gate) for the proof of the axis and its sign.
 
 The last actor layer is zero-initialised, so at initialisation ``mu == 0`` and
 ``scripts/check_residual_identity.py`` proves a 120-step deterministic rollout is
@@ -178,6 +187,28 @@ JOINT_NAMES = ("knee_angle_l", "knee_angle_r", "hip_flexion_l", "hip_flexion_r",
                "ankle_angle_l", "ankle_angle_r")
 
 
+def free_root_body(model) -> int:
+    """Body id of the free joint: the subtree root that carries the whole mass.
+
+    ``subtree_com`` of that body is the whole-body CoM and its ``xmat`` column 0
+    is the body's anatomical-left axis.  Derived from the model (never hard-coded
+    and never the ``pelvis`` body, whose subtree only holds pelvis + legs).
+    """
+    import mujoco
+
+    free = np.flatnonzero(np.asarray(model.jnt_type) == int(mujoco.mjtJoint.mjJNT_FREE))
+    if free.size != 1:
+        raise RuntimeError(f"expected exactly one free joint, found {int(free.size)}")
+    body = int(model.jnt_bodyid[int(free[0])])
+    mass = float(model.body_subtreemass[body])
+    total = float(model.body_subtreemass[0])
+    if abs(mass - total) > 1e-6 * max(total, 1.0):
+        name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, body)
+        raise RuntimeError(f"free-joint body '{name}' carries {mass:.2f} kg of {total:.2f} kg, "
+                           "it is not the whole-body subtree root")
+    return body
+
+
 def feature_indices(model):
     """Precompute the model indices the feature builder needs (once per model)."""
     import mujoco
@@ -189,9 +220,7 @@ def feature_indices(model):
         vadr.append(int(model.jnt_dofadr[j]))
     rk = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, "knee_angle_r")
     lk = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, "knee_angle_l")
-    com_body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "pelvis")
-    if com_body < 0:
-        raise RuntimeError("body 'pelvis' not found: cannot locate the whole-body CoM")
+    root_body = free_root_body(model)
     sens = {}
     for name in TOUCH_SENSORS:
         sid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SENSOR, name)
@@ -202,7 +231,7 @@ def feature_indices(model):
         "qadr": np.asarray(qadr), "vadr": np.asarray(vadr),
         "root_q": np.arange(0, 7), "root_v": np.arange(0, 6),
         "knee_r": int(model.jnt_qposadr[rk]), "knee_l": int(model.jnt_qposadr[lk]),
-        "com_body": int(com_body),
+        "root_body": root_body,
         "sens": sens,
         "sites": np.asarray([mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, f)
                              for f in ("left_toes_mimic", "right_toes_mimic")]),
@@ -226,6 +255,24 @@ def load_shares(fz_left: float, fz_right: float):
     return fz_left / (total + 1e-6), fz_right / (total + 1e-6)
 
 
+def lateral_axis_xy(data, idx) -> np.ndarray:
+    """Unit horizontal vector of the body's anatomical-left axis.
+
+    Column 0 of the free-joint body's ``xmat`` is its local x axis, which for
+    MyoFullBody points to the anatomical left.  Only the xy part is used (the
+    lateral direction in the horizontal plane), renormalised so a rolled or
+    pitched trunk still gives a unit vector; if the body lies exactly on its
+    side the local y axis is used instead, and (1, 0) as a last resort.
+    """
+    xm = np.asarray(data.xmat[idx["root_body"]], float).reshape(3, 3)
+    for col in (0, 1):
+        axis = xm[:2, col]
+        n = float(np.hypot(axis[0], axis[1]))
+        if n >= 1e-6:
+            return axis / n
+    return np.array([1.0, 0.0])
+
+
 def features(model, data, idx, ref_knee_r: float, ref_knee_l: float, alpha_f0: float) -> np.ndarray:
     """Build the 19-dim feature vector from the live MuJoCo state (no fake constants)."""
     q = np.asarray(data.qpos, float)
@@ -233,29 +280,24 @@ def features(model, data, idx, ref_knee_r: float, ref_knee_l: float, alpha_f0: f
     angles = q[idx["qadr"]]
     vels = v[idx["vadr"]]
 
-    # heading frame: rotate world offsets into the body's yaw-only frame
-    w, x, y, z = q[3:7]
-    yaw = np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
-    c, s = np.cos(yaw), np.sin(yaw)
-
     fz_l, fz_r = foot_forces(model, data, idx)
     w_l, w_r = load_shares(fz_l, fz_r)
 
-    com = np.asarray(data.subtree_com[idx["com_body"]], float)
+    com = np.asarray(data.subtree_com[idx["root_body"]], float)
     feet = np.asarray([data.site_xpos[i] for i in idx["sites"]], float)  # (2,3) L, R
     if w_l + w_r > 0.0:
         stance = 0 if w_l >= w_r else 1
     else:
         # both feet airborne: the lower foot is the one about to take the load
         stance = int(np.argmin(feet[:, 2]))
-    d = com[:2] - feet[stance][:2]
-    d_y = -s * d[0] + c * d[1]
-    v_y = -s * v[0] + c * v[1]
+    lat = lateral_axis_xy(data, idx)
+    d_lat = float(lat @ (com[:2] - feet[stance][:2]))
+    v_lat = float(lat @ v[:2])
 
     dk_r = q[idx["knee_r"]] - ref_knee_r
     dk_l = q[idx["knee_l"]] - ref_knee_l
     return np.concatenate([
-        angles, vels, [d_y, v_y], [w_l, w_r], [dk_r, dk_l, alpha_f0],
+        angles, vels, [d_lat, v_lat], [w_l, w_r], [dk_r, dk_l, alpha_f0],
     ]).astype(np.float32)
 
 

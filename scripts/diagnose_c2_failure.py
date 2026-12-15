@@ -5,8 +5,12 @@ For every seed it reads the step log written by ``eval_walk.py`` and reports
 
 * outcome and fall time;
 * the first left-foot support window (force > 20 N, gaps < 0.15 s merged,
-  windows < 0.10 s dropped -- the Phase 1 criterion) and the mean lateral root
-  velocity ``v_y`` (world velocity rotated into the heading frame) inside it;
+  windows < 0.10 s dropped -- the Phase 1 criterion) and the mean lateral and
+  forward root velocity inside it.  Both are world velocities projected on the
+  body axes taken from the root rotation matrix: for MyoFullBody the free-joint
+  body frame has local x = anatomical *left* and local y = *backward*, so the
+  lateral axis is column 0 of that matrix (the same definition as
+  ``residual_policy.features``) and forward is minus column 1;
 * the left/right vertical load share ``w_L, w_R`` distribution (from the
   per-side contact forces in the same npz);
 * the residual output magnitude from the seed JSON (``residual_rms_mean``).
@@ -25,7 +29,6 @@ from __future__ import annotations
 import argparse
 import glob
 import json
-import math
 from pathlib import Path
 
 import numpy as np
@@ -58,9 +61,36 @@ def windows(mask, dt=DT, gap_s=GAP_S, min_s=MIN_S):
     return [(s, e) for s, e in runs if (e - s + 1) * dt >= min_s]
 
 
-def yaw_of(quat_wxyz):
+def lat_axis_xy(quat_wxyz):
+    """Unit anatomical-left axis in the world xy plane, from the root quaternion.
+
+    Column 0 of the rotation matrix of a [w, x, y, z] quaternion; identical to
+    ``residual_policy.lateral_axis_xy`` on the live ``data.xmat`` for the
+    free-joint body, without needing the full MjData.
+    """
     w, x, y, z = quat_wxyz
-    return math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+    axis = np.array([1 - 2 * (y * y + z * z), 2 * (x * y + w * z)], float)
+    n = float(np.hypot(axis[0], axis[1]))
+    if n < 1e-6:
+        axis = np.array([2 * (x * y - w * z), 1 - 2 * (x * x + z * z)], float)
+        n = float(np.hypot(axis[0], axis[1]))
+    return axis / n if n >= 1e-6 else np.array([1.0, 0.0])
+
+
+def fwd_axis_xy(quat_wxyz):
+    """Unit forward axis in the world xy plane (= minus column 1 of R)."""
+    w, x, y, z = quat_wxyz
+    axis = np.array([-(2 * (x * y - w * z)), -(1 - 2 * (x * x + z * z))], float)
+    n = float(np.hypot(axis[0], axis[1]))
+    return axis / n if n >= 1e-6 else np.array([1.0, 0.0])
+
+
+def seed_files(directory: str) -> list[str]:
+    """Per-seed JSONs of either evaluation mode (``{mode}_seed{seed}.json``)."""
+    files = []
+    for pattern in ("*_seed*.json", "*/[a-z]*_seed*.json"):
+        files.extend(glob.glob(f"{directory}/{pattern}"))
+    return sorted(set(files))
 
 
 def analyse(path: str) -> dict:
@@ -73,12 +103,14 @@ def analyse(path: str) -> dict:
     f_r = np.asarray(npz["contact_right_force"], float)
 
     wins = windows(f_l > FORCE_N)
-    v_y_first = float("nan")
+    v_lat_first = float("nan")
+    v_fwd_first = float("nan")
     if wins:
         s, e = wins[0]
-        yaw = yaw_of(q[s, 3:7])
-        vy = -math.sin(yaw) * qv[s:e + 1, 0] + math.cos(yaw) * qv[s:e + 1, 1]
-        v_y_first = float(np.mean(vy))
+        lat = lat_axis_xy(q[s, 3:7])
+        fwd = fwd_axis_xy(q[s, 3:7])
+        v_lat_first = float(np.mean(qv[s:e + 1, :2] @ lat))
+        v_fwd_first = float(np.mean(qv[s:e + 1, :2] @ fwd))
 
     tot = f_l + f_r
     loaded = tot > 5.0
@@ -89,7 +121,8 @@ def analyse(path: str) -> dict:
         "completed": meta["reason"] == "clip_end" or meta["duration_s"] >= 7.9,
         "duration_s": float(meta["duration_s"]),
         "forward_distance": float(meta.get("forward_distance", float("nan"))),
-        "v_y_first_left_support": v_y_first,
+        "v_lat_first_left_support": v_lat_first,
+        "v_forward_first_left_support": v_fwd_first,
         "n_left_supports": len(wins),
         "w_L_mean": float(w_l[loaded].mean()) if loaded.any() else float("nan"),
         "w_L_p10": float(np.percentile(w_l[loaded], 10)) if loaded.any() else float("nan"),
@@ -102,19 +135,19 @@ def analyse(path: str) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--arms", nargs="+", required=True, help="name=directory pairs (dir of stochastic_seed*.json)")
+    ap.add_argument("--arms", nargs="+", required=True,
+                    help="name=directory pairs (dir of {mode}_seed*.json)")
     ap.add_argument("--out", default="reports/phaseC2/failure_diagnostics.json")
     ap.add_argument("--seeds", type=int, nargs="+", default=None,
                     help="restrict to these seeds so two arms are compared on the same subset")
     args = ap.parse_args()
 
     report = {}
-    print(f"{'arm':10s} {'n':>3s} {'done':>5s} {'med_fall_t':>10s} {'v_y_first':>10s} "
-          f"{'w_L_mean':>9s} {'w_L_p10':>8s} {'w_L_p90':>8s} {'res_rms':>8s}")
+    print(f"{'arm':10s} {'n':>3s} {'done':>5s} {'med_fall_t':>10s} {'v_lat_first':>11s} "
+          f"{'v_fwd_first':>11s} {'w_L_mean':>9s} {'w_L_p10':>8s} {'w_L_p90':>8s} {'res_rms':>8s}")
     for spec in args.arms:
         name, directory = spec.split("=", 1)
-        files = sorted(glob.glob(f"{directory}/stochastic_seed*.json")) or \
-            sorted(glob.glob(f"{directory}/stochastic/stochastic_seed*.json"))
+        files = seed_files(directory)
         if args.seeds is not None:
             want = set(args.seeds)
             files = [f for f in files if json.loads(Path(f).read_text()).get("seed") in want]
@@ -125,8 +158,9 @@ def main() -> int:
             "n": len(rows),
             "completed": int(sum(r["completed"] for r in rows)),
             "median_fall_s": round(float(np.median([r["duration_s"] for r in fell])), 2) if fell else None,
-            "v_y_first_left_support_mean": round(float(np.nanmean([r["v_y_first_left_support"] for r in rows])), 4),
-            "v_y_first_left_support_median": round(float(np.nanmedian([r["v_y_first_left_support"] for r in rows])), 4),
+            "v_lat_first_left_support_mean": round(float(np.nanmean([r["v_lat_first_left_support"] for r in rows])), 4),
+            "v_lat_first_left_support_median": round(float(np.nanmedian([r["v_lat_first_left_support"] for r in rows])), 4),
+            "v_forward_first_left_support_mean": round(float(np.nanmean([r["v_forward_first_left_support"] for r in rows])), 4),
             "w_L_mean": round(float(np.nanmean([r["w_L_mean"] for r in rows])), 3),
             "w_L_p10": round(float(np.nanmean([r["w_L_p10"] for r in rows])), 3),
             "w_L_p90": round(float(np.nanmean([r["w_L_p90"] for r in rows])), 3),
@@ -137,7 +171,8 @@ def main() -> int:
         }
         report[name] = agg
         print(f"{name:10s} {agg['n']:3d} {agg['completed']:5d} {str(agg['median_fall_s']):>10s} "
-              f"{agg['v_y_first_left_support_mean']:10.4f} {agg['w_L_mean']:9.3f} "
+              f"{agg['v_lat_first_left_support_mean']:11.4f} "
+              f"{agg['v_forward_first_left_support_mean']:11.4f} {agg['w_L_mean']:9.3f} "
               f"{agg['w_L_p10']:8.3f} {agg['w_L_p90']:8.3f} "
               f"{(agg['residual_rms_mean'] if agg['residual_rms_mean'] is not None else float('nan')):8.5f}")
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Phase C2 Step 3 summary: 32-unseen-seed battery for the residual policy.
 
-Reads the per-seed ``stochastic_seed*.json/npz`` written by ``eval_walk.py``
-(with ``--residual_head`` for the residual arm) and reports, per condition:
+Reads the per-seed ``{mode}_seed*.json/npz`` written by ``eval_walk.py`` (both
+``stochastic`` and ``deterministic`` runs; ``--residual_head`` for the residual
+arm) and reports, per condition:
 
 * completion ``k/N`` and its Wilson 95 % interval (completion == reached
   ``clip_end`` without a physical fall, the Phase A2 convention);
@@ -108,10 +109,16 @@ def _knee_stats(npz_path: Path, knee_adr: int) -> dict:
             "knee_time_s": st["time_mean"], "n_cycles": st["n"]}
 
 
+def seed_files(directory: str) -> list[str]:
+    """Per-seed JSONs of either evaluation mode (``{mode}_seed{seed}.json``)."""
+    files = []
+    for pattern in ("*_seed*.json", "*/[a-z]*_seed*.json"):
+        files.extend(glob.glob(f"{directory}/{pattern}"))
+    return sorted(set(files))
+
+
 def arm_stats(directory: str, knee_adr: int = 66, battery: float = 8.0) -> dict | None:
-    files = sorted(glob.glob(f"{directory}/stochastic_seed*.json"))
-    if not files:
-        files = sorted(glob.glob(f"{directory}/stochastic/stochastic_seed*.json"))
+    files = seed_files(directory)
     if not files:
         return None
     rows = []

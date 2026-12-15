@@ -679,10 +679,14 @@ def rollout(
     lateral_dev = max(lateral_max, cross_track_max)
     avg_forward_speed = forward_dist / duration if duration > 0 else 0.0
 
-    ctrl_abs = np.array([np.abs(s["ctrl"]).mean() for s in steps]) if steps else np.zeros(1)
+    ctrl_abs = np.array([np.abs(s["ctrl"]).mean() for s in steps]) if steps else np.zeros(0)
     act_mean = float(np.mean([s["act"].mean() for s in steps])) if steps else 0.0
     act_abs_mean = float(np.mean([np.abs(s["act"]).mean() for s in steps])) if steps else 0.0
-    sat_frac = float(np.mean(ctrl_abs > 0.99)) if steps else 0.0
+    # per-muscle, per-step saturation: the fraction of (step, actuator) pairs with
+    # |ctrl| > 0.99.  Comparing the *mean* |ctrl| of a step against 0.99 (the old
+    # definition) can never fire, because that mean is ~0.85.
+    ctrl_matrix = np.stack([np.asarray(s["ctrl"], float) for s in steps]) if steps else np.zeros((0, 1))
+    sat_frac = float((np.abs(ctrl_matrix) > 0.99).mean()) if steps else 0.0
 
     qfrc_applied_max = max((s["qfrc_applied_max"] for s in steps), default=0.0)
     xfrc_applied_max = max((s["xfrc_applied_max"] for s in steps), default=0.0)

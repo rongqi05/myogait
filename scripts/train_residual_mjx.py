@@ -185,7 +185,7 @@ def main() -> int:
     buckets = []
     for alpha in args.f0_set:
         env, consts = build_mjx_env(args.motions, num_envs=per_bucket, horizon=args.horizon,
-                                    f0_left_lower=float(alpha), seed=args.seed)
+                                    f0_left_lower=float(alpha))
         base_env = env
         for _ in range(10):
             if getattr(base_env, "mjx_enabled", False):

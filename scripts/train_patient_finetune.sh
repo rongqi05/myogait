@@ -22,10 +22,19 @@ export HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
 export PYTHONPATH="external/MuscleMimic:${PYTHONPATH:-}"
 
 MOTION="${MOTION:-Stroke50/TVC03/BWA6}"
+# One or more motions, whitespace- or comma-separated ("a b" / "a,b"): turned
+# into the Hydra list literal [a,b] for rel_dataset_path and into a path-safe tag.
+IFS=', ' read -r -a MOTION_ARR <<< "$MOTION"
+MOTION_LIST="[$(IFS=,; echo "${MOTION_ARR[*]}")]"
 NENV="${NENV:-256}"; STEPS="${STEPS:-20}"; UPDATES="${UPDATES:-20}"
 MINIBATCHES="${MINIBATCHES:-16}"
 LR="${LR:-4e-4}"   # the official value; finetuning a converged policy may need less
 RESUME="${RESUME:-$PWD/artifacts/checkpoints/checkpoint_12500}"
+# Historical finetune config: a gated residual head on top of the official
+# network (+experiment.use_residual=true, residual_type=gated).  Set
+# USE_RESIDUAL=0 to keep the upstream architecture untouched (from-scratch runs,
+# and anything that must match conf_fullbody.yaml exactly).
+USE_RESIDUAL="${USE_RESIDUAL:-1}"
 # The single-joint reward gate tried on 2026-12-09 was withdrawn (see
 # reports/policy_finetune_attempts.md §2): it moved the right-knee error by -0.14 % and
 # cost one fall. This launcher therefore targets the unmodified upstream reward.
@@ -47,8 +56,13 @@ fi
 # ppo.py derives validation_interval = updates // validation.num, so validation.num
 # may never exceed the number of updates or that integer division is by zero.
 VNUM=$(( UPDATES < 2 ? 1 : 2 ))
-TAG="${TAG:-$(echo "$MOTION" | tr '/' '_')}"
+TAG="${TAG:-$(echo "$MOTION_LIST" | tr '/,[] ' '_____' | sed 's/^_*//; s/_*$//')}"
 RUN="${RUN:-$PWD/runs/finetune/${TAG}_${NENV}x${STEPS}_${UPDATES}u}"
+RESIDUAL_ARGS=()
+if [ "$USE_RESIDUAL" = "1" ]; then
+  RESIDUAL_ARGS=(+experiment.use_residual=true +experiment.residual_type=gated
+                 +experiment.residual_gate_init=-2.0)
+fi
 mkdir -p "$RUN"
 TOTAL=$(( NENV * STEPS * UPDATES ))
 
@@ -62,9 +76,7 @@ set +e
   experiment.ppo_config.num_minibatches="$MINIBATCHES" \
   'experiment.actor_hidden_layers=[1024,1024,1024,1024,1024]' \
   'experiment.critic_hidden_layers=[1024,1024,1024,1024,1024]' \
-  +experiment.use_residual=true \
-  +experiment.residual_type=gated \
-  +experiment.residual_gate_init=-2.0 \
+  "${RESIDUAL_ARGS[@]}" \
   experiment.total_timesteps="$TOTAL" \
   experiment.lr="$LR" \
   experiment.resume_from="$RESUME" \
@@ -76,12 +88,12 @@ set +e
   experiment.validation.num_envs=4 \
   experiment.validation.num_steps=200 \
   experiment.validation.video_frequency=1000 \
-  +experiment.task_factory.params.amass_dataset_conf.rel_dataset_path="[$MOTION]" \
+  +experiment.task_factory.params.amass_dataset_conf.rel_dataset_path="$MOTION_LIST" \
   experiment.task_factory.params.amass_dataset_conf.dataset_group=null \
   +experiment.task_factory.params.amass_dataset_conf.retargeting_method=gmr \
   +experiment.task_factory.params.amass_dataset_conf.gmr_config.offset_to_ground=false \
   +experiment.task_factory.params.amass_dataset_conf.gmr_config.skip_body_data=true \
-  +experiment.validation.amass_dataset_conf.rel_dataset_path="[$MOTION]" \
+  +experiment.validation.amass_dataset_conf.rel_dataset_path="$MOTION_LIST" \
   experiment.validation.amass_dataset_conf.dataset_group=null \
   +experiment.validation.amass_dataset_conf.retargeting_method=gmr \
   +experiment.validation.amass_dataset_conf.gmr_config.offset_to_ground=false \

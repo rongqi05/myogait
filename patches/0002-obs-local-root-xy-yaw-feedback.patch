@@ -78,7 +78,7 @@ index fd3f08f..36d8581 100644
              goal = backend.concatenate(goal_components)
              return goal, carry
          else:
-@@ -331,8 +350,51 @@ class GoalTrajMimic(Goal):
+@@ -331,8 +350,58 @@ class GoalTrajMimic(Goal):
              if self.enable_motion_phase:
                  motion_phase = traj_state.subtraj_step_no / backend.maximum(trajectory_length, 1)
                  goal_components.append(backend.atleast_1d(motion_phase))
@@ -97,6 +97,13 @@ index fd3f08f..36d8581 100644
 +          world-frame error would silently swap meaning after a yaw drift).
 +          The reference xy is aligned exactly like ``MimicReward``'s root
 +          position term: minus the trajectory xy at the episode's start step.
++        * Axis convention (MyoFullBody): ``_quat_to_yaw`` is the yaw of the
++          free joint's body frame, whose local x is the anatomical *left* and
++          whose local y is *backward* (the pelvis body carries
++          ``euler="1.57 -1.57 0"`` relative to it).  For this model
++          ``dx_local`` therefore is the lateral error and ``dy_local`` is minus
++          the fore-aft error: the two labels above are swapped, the two values
++          are still the orthogonal pair in the heading frame.
 +        * ``dyaw`` -- wrapped heading error in ``[-pi, pi]``.
 +
 +        Both quantities are otherwise invisible to the policy: ``FreeJointPosNoXY``

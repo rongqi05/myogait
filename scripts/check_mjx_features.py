@@ -6,8 +6,8 @@
    compared with the CPU ``residual_policy.features``.
 
    * 17 of the 19 dims agree to float32 rounding (<= 1e-6): joint angles and
-     velocities, the heading-frame CoM offset / velocity, and the knee target
-     errors.
+     velocities, the lateral CoM offset / lateral root velocity (projected on
+     the free-joint body's xmat column 0), and the knee target errors.
    * the two load-share dims (w_L, w_R) are ratios of contact forces and MJX is
      float32 while MuJoCo CPU is float64: ~0.5 N of ~880 N total -> ~2e-4.
 
@@ -204,7 +204,8 @@ def f0_gate() -> dict:
             ok = ~mask & (np.abs(fb) > 1e-3)
             other_dev.append(float(np.max(np.abs(fs[ok] / fb[ok] - 1.0))))
 
-    env7, _ = build_mjx_env([MOTION], num_envs=2, horizon=50, f0_left_lower=ALPHA, seed=0)
+    env7, _ = build_mjx_env([MOTION], num_envs=2, horizon=50, f0_left_lower=ALPHA,
+                            eval_terminal=True, start_from_random_step=False)
     base7 = _base_env(env7)
     g7 = np.asarray(base7.sys.actuator_gainprm)[:, 2]
     g0 = np.asarray(mjx.put_model(model, impl="warp").actuator_gainprm)[:, 2]

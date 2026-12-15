@@ -70,6 +70,8 @@ def main() -> int:
               f"res_rms={r.get('residual_rms_mean', float('nan')):.4f}", flush=True)
 
     st = arm_stats(str(out_dir), knee_adr=66, battery=args.seconds)
+    if st is None:
+        raise SystemExit(f"no per-seed JSON in {out_dir} (mode={args.mode})")
     st["config"] = {
         "checkpoint": args.checkpoint, "motion_path": args.motion_path, "head": args.head,
         "mode": args.mode, "noise_scale": args.noise_scale, "seconds": args.seconds,
