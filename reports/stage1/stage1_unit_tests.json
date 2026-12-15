@@ -17,6 +17,34 @@
     "ppo_grad_finite": true,
     "pass": true
   },
+  "deadzone_and_init_bias": {
+    "inset_loss": 0.0,
+    "inside_zero_and_zero_grad": true,
+    "outside_loss": 0.625,
+    "outside_loss_expected": 0.625,
+    "outside_grad": [
+      0.25,
+      0.0,
+      0.0,
+      -0.75
+    ],
+    "outside_grad_ok": true,
+    "init_bias": -1.0,
+    "initial_action_mean_zero_obs": 0.11920288950204849,
+    "initial_action_mean_expected": 0.11920292202211757,
+    "initial_action_local_sensitivity": 0.20998716354370117,
+    "initial_action_mean_random_obs": 0.11927580088376999,
+    "pass": true
+  },
+  "bounded_norm_frozen": {
+    "bounded_count": 362,
+    "bounded_mean_zero": true,
+    "bounded_var_one": true,
+    "bounded_identity_max_abs_err": 5.8738370611877144e-08,
+    "eval_normalise_does_not_update": true,
+    "act_all_bounded": true,
+    "pass": true
+  },
   "mirror_consistency": {
     "site_xpos_max_error_m": {
       "l_foot_touch<->r_foot_touch": 0.00046399943895788977,
@@ -27,7 +55,8 @@
     },
     "site_xpos_max_error_all_pairs_m": 0.0005347606668837386,
     "subtree_com_max_error_m": 0.0012885598950657152,
-    "compact_obs_mirror_max_abs_err": 5.765468813478947e-08,
+    "compact_obs_dim": 583,
+    "compact_obs_mirror_max_abs_err": 5.960464477539063e-08,
     "obs_lateral": -0.00565626984462142,
     "obs_vel_lat": -0.07813869416713715,
     "obs_heading": -0.0003386913740541786,
@@ -35,6 +64,20 @@
     "actuator_count": 354,
     "joint_mirror_map_count": 82,
     "mirrored_obs_layout_joints": 20,
+    "pass": true
+  },
+  "obs_parity_cpu_mjx": {
+    "obs_dim": 583,
+    "n_body_joints": 82,
+    "n_muscles": 354,
+    "max_abs_diff_all": 5.21540641784668e-07,
+    "max_abs_diff_kinematic_excl_contact": 5.21540641784668e-07,
+    "max_abs_diff_contact": 5.960464477539063e-08,
+    "max_abs_diff_act": 0.0,
+    "contact_dims": [
+      223,
+      224
+    ],
     "pass": true
   },
   "f0_alpha_mjx": {
@@ -46,7 +89,7 @@
       "mean": 0.699999988079071
     },
     "other_muscles_max_rel_dev": 1.1920928955078125e-07,
-    "passive_shift_max_N": 3.361701965332031e-05,
+    "passive_shift_max_N": 2.998858690261841e-07,
     "gainprm_col2_ratio_min": 0.6999999999999998,
     "gainprm_col2_ratio_max": 0.7000000000000001,
     "pass": true

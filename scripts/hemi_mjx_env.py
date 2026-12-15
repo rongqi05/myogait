@@ -15,10 +15,16 @@ The environment keeps the upstream MJX dynamics / trajectory handler / terminal
 handler, but replaces the observation with a compact state and replaces the
 reward with the reconstructed Stage-1 objective:
 
-    observation (55 dims, see ``obs_layout``):
-      20 joint position errors (q_ref - q) over lower limbs + trunk
-      20 joint velocity errors (dq_ref - dq)
-      1  root height error
+    observation (583 dims, see ``obs_layout``):
+      82 absolute q of all non-root/non-finger joints (upper + lower limbs + trunk)
+      82 absolute dq of all non-root/non-finger joints
+      20 key joint position errors (q_ref - q) over lower limbs + trunk
+      20 key joint velocity errors (dq_ref - dq)
+      1  root height (z)
+      1  root height error (z_ref - z)
+      3  local gravity direction (xmat^T @ world [0, 0, -1])
+      3  root linear velocity in the root-local frame
+      3  root local angular velocity (qvel[3:6])
       1  root tilt
       2  local lateral / forward position error
       2  local lateral / forward velocity error
@@ -26,6 +32,7 @@ reward with the reconstructed Stage-1 objective:
       2  foot touch load shares w_L, w_R
       1  condition scalar alpha (fixed 1.0 in Stage 1)
       3  reference phase (phase, sin, cos)
+      354 current muscle activations ``data.act`` (eliminates act-dynamics latency)
 
     reward:
       joint position / velocity tracking, upright torso, heading tracking,
@@ -76,43 +83,63 @@ OBS_JOINT_NAMES = (
 )
 N_OBS_JOINTS = len(OBS_JOINT_NAMES)
 J = N_OBS_JOINTS
+# MyoFullBody 1.0.5 with disable_fingers=True has 82 non-root joints / 354 actuators.
+N_BODY_JOINTS = 82
+N_MUSCLES = 354
 
-# observation offsets (total dimension = 2*J + 15)
-OBS_Q_ERR = 0
-OBS_DQ_ERR = J
-OBS_ROOT_Z_ERR = 2 * J
-OBS_ROOT_TILT = 2 * J + 1
-OBS_POS_LAT = 2 * J + 2
-OBS_POS_FWD = 2 * J + 3
-OBS_VEL_LAT = 2 * J + 4
-OBS_VEL_FWD = 2 * J + 5
-OBS_HEADING = 2 * J + 6
-OBS_HEADING_SIN = 2 * J + 7
-OBS_HEADING_COS = 2 * J + 8
-OBS_W_L = 2 * J + 9
-OBS_W_R = 2 * J + 10
-OBS_ALPHA = 2 * J + 11
-OBS_PHASE = 2 * J + 12
-OBS_PHASE_SIN = 2 * J + 13
-OBS_PHASE_COS = 2 * J + 14
-COMPACT_OBS_DIM = 2 * J + 15
+# observation offsets (total dimension = 583)
+OBS_Q_ALL = 0
+OBS_DQ_ALL = OBS_Q_ALL + N_BODY_JOINTS
+OBS_Q_ERR = OBS_DQ_ALL + N_BODY_JOINTS
+OBS_DQ_ERR = OBS_Q_ERR + J
+OBS_ROOT_Z = OBS_DQ_ERR + J
+OBS_ROOT_Z_ERR = OBS_ROOT_Z + 1
+OBS_GRAVITY_LOCAL = OBS_ROOT_Z_ERR + 1
+OBS_ROOT_LINVEL_LOCAL = OBS_GRAVITY_LOCAL + 3
+OBS_ROOT_ANGVEL_LOCAL = OBS_ROOT_LINVEL_LOCAL + 3
+OBS_ROOT_TILT = OBS_ROOT_ANGVEL_LOCAL + 3
+OBS_POS_LAT = OBS_ROOT_TILT + 1
+OBS_POS_FWD = OBS_POS_LAT + 1
+OBS_VEL_LAT = OBS_POS_FWD + 1
+OBS_VEL_FWD = OBS_VEL_LAT + 1
+OBS_HEADING = OBS_VEL_FWD + 1
+OBS_HEADING_SIN = OBS_HEADING + 1
+OBS_HEADING_COS = OBS_HEADING_SIN + 1
+OBS_W_L = OBS_HEADING_COS + 1
+OBS_W_R = OBS_W_L + 1
+OBS_ALPHA = OBS_W_R + 1
+OBS_PHASE = OBS_ALPHA + 1
+OBS_PHASE_SIN = OBS_PHASE + 1
+OBS_PHASE_COS = OBS_PHASE_SIN + 1
+OBS_ACT = OBS_PHASE_COS + 1
+COMPACT_OBS_DIM = OBS_ACT + N_MUSCLES
 
 # Bounded features that must not be stretched by the running normaliser.
+# Activations, foot load shares, phase, alpha and sin/cos stay in their natural
+# ranges; the normaliser treats them as identity.
 BOUNDED_OBS_DIMS = (
     OBS_HEADING_SIN, OBS_HEADING_COS,
     OBS_W_L, OBS_W_R, OBS_ALPHA,
     OBS_PHASE, OBS_PHASE_SIN, OBS_PHASE_COS,
-)
+) + tuple(range(OBS_ACT, OBS_ACT + N_MUSCLES))
 
 
 def obs_layout() -> dict:
     return {
         "dim": COMPACT_OBS_DIM,
         "n_joints": N_OBS_JOINTS,
+        "n_body_joints": N_BODY_JOINTS,
+        "n_muscles": N_MUSCLES,
         "joint_names": list(OBS_JOINT_NAMES),
+        "q_all": [OBS_Q_ALL, OBS_Q_ALL + N_BODY_JOINTS],
+        "dq_all": [OBS_DQ_ALL, OBS_DQ_ALL + N_BODY_JOINTS],
         "q_err": [OBS_Q_ERR, OBS_Q_ERR + J],
         "dq_err": [OBS_DQ_ERR, OBS_DQ_ERR + J],
+        "root_z": OBS_ROOT_Z,
         "root_z_err": OBS_ROOT_Z_ERR,
+        "gravity_local": [OBS_GRAVITY_LOCAL, OBS_GRAVITY_LOCAL + 3],
+        "root_linvel_local": [OBS_ROOT_LINVEL_LOCAL, OBS_ROOT_LINVEL_LOCAL + 3],
+        "root_angvel_local": [OBS_ROOT_ANGVEL_LOCAL, OBS_ROOT_ANGVEL_LOCAL + 3],
         "root_tilt": OBS_ROOT_TILT,
         "pos_lat": OBS_POS_LAT,
         "pos_fwd": OBS_POS_FWD,
@@ -127,6 +154,7 @@ def obs_layout() -> dict:
         "phase": OBS_PHASE,
         "phase_sin": OBS_PHASE_SIN,
         "phase_cos": OBS_PHASE_COS,
+        "act": [OBS_ACT, OBS_ACT + N_MUSCLES],
         "bounded_dims": list(BOUNDED_OBS_DIMS),
     }
 
@@ -275,14 +303,27 @@ def build_obs_constants(model) -> dict:
             raise RuntimeError(f"expected scalar touch sensor {name}, got dim {model.sensor_dim[s]}")
         sensor_adr.append(int(model.sensor_adr[s]))
 
+    joint_names = [mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, i)
+                   for i in range(model.njnt)]
+    body_joint_names = [n for n in joint_names if n != "root"]
+    if len(body_joint_names) != N_BODY_JOINTS:
+        raise RuntimeError(
+            f"expected {N_BODY_JOINTS} non-root joints in MyoFullBody 1.0.5, "
+            f"got {len(body_joint_names)}")
+    if int(model.na) != N_MUSCLES:
+        raise RuntimeError(f"expected {N_MUSCLES} muscle activations, got {int(model.na)}")
     return {
         "root_body": int(free_root_body(model)),
         "qadr": np.asarray([model.jnt_qposadr[jid(n)] for n in OBS_JOINT_NAMES], np.int32),
         "vadr": np.asarray([model.jnt_dofadr[jid(n)] for n in OBS_JOINT_NAMES], np.int32),
+        "qadr_all": np.asarray([model.jnt_qposadr[jid(n)] for n in body_joint_names], np.int32),
+        "vadr_all": np.asarray([model.jnt_dofadr[jid(n)] for n in body_joint_names], np.int32),
+        "body_joint_names": body_joint_names,
         "sens": np.asarray(sensor_adr, np.int32),
         "nq": int(model.nq),
         "nv": int(model.nv),
         "nu": int(model.nu),
+        "na": int(model.na),
     }
 
 
@@ -296,12 +337,16 @@ def make_terms_jax(consts: dict):
     root_body = int(consts["root_body"])
     qadr = jnp.asarray(consts["qadr"])
     vadr = jnp.asarray(consts["vadr"])
+    qadr_all = jnp.asarray(consts["qadr_all"])
+    vadr_all = jnp.asarray(consts["vadr_all"])
     s_lf, s_lt, s_rf, s_rt = [int(v) for v in consts["sens"]]
     two_pi = 2.0 * jnp.pi
 
     def terms(data, ref_qpos, ref_qvel, phase):
         q = data.qpos
         v = data.qvel
+        q_all = q[:, qadr_all]
+        dq_all = v[:, vadr_all]
 
         q_err = ref_qpos[:, qadr] - q[:, qadr]
         dq_err = ref_qvel[:, vadr] - v[:, vadr]
@@ -311,6 +356,12 @@ def make_terms_jax(consts: dict):
         rz_err = ref_root_z - root_z
 
         xm = data.xmat[:, root_body, :, :]          # (B, 3, 3)
+        # xm maps root-local -> world.  Local gravity is R^T @ [0, 0, -1]
+        # (= minus the third row of R); local linear velocity is R^T v_world.
+        gravity_local = -xm[:, 2, :]
+        linvel_local = jnp.einsum("bri,br->bi", xm, v[:, :3])
+        angvel_local = v[:, 3:6]
+
         lat_raw = xm[:, :2, 0]
         fwd_raw = -xm[:, :2, 1]
         lat_n = jnp.linalg.norm(lat_raw, axis=-1, keepdims=True)
@@ -356,11 +407,16 @@ def make_terms_jax(consts: dict):
 
         phase = jnp.clip(phase, 0.0, 1.0)
         return {
+            "q_all": q_all,
+            "dq_all": dq_all,
             "q_err": q_err,
             "dq_err": dq_err,
             "root_z": root_z,
             "ref_root_z": ref_root_z,
             "rz_err": rz_err,
+            "gravity_local": gravity_local,
+            "linvel_local": linvel_local,
+            "angvel_local": angvel_local,
             "tilt": tilt,
             "pos_lat": pos_lat,
             "pos_fwd": pos_fwd,
@@ -371,6 +427,7 @@ def make_terms_jax(consts: dict):
             "heading_cos": jnp.cos(heading),
             "w_l": w_l,
             "w_r": w_r,
+            "act": data.act,
             "phase": phase,
             "phase_sin": jnp.sin(two_pi * phase),
             "phase_cos": jnp.cos(two_pi * phase),
@@ -383,14 +440,21 @@ def obs_from_terms_jax(terms: dict, alpha: float):
     batch = terms["q_err"].shape[0]
     alpha_arr = jnp.full((batch,), float(alpha), dtype=terms["q_err"].dtype)
     return jnp.concatenate([
+        terms["q_all"],
+        terms["dq_all"],
         terms["q_err"],
         terms["dq_err"],
-        jnp.stack([terms["rz_err"], terms["tilt"]], axis=-1),
+        jnp.stack([terms["root_z"], terms["rz_err"]], axis=-1),
+        terms["gravity_local"],
+        terms["linvel_local"],
+        terms["angvel_local"],
+        terms["tilt"][:, None],
         jnp.stack([terms["pos_lat"], terms["pos_fwd"], terms["vel_lat"], terms["vel_fwd"]], axis=-1),
         jnp.stack([terms["heading"], terms["heading_sin"], terms["heading_cos"]], axis=-1),
         jnp.stack([terms["w_l"], terms["w_r"]], axis=-1),
         alpha_arr[:, None],
         jnp.stack([terms["phase"], terms["phase_sin"], terms["phase_cos"]], axis=-1),
+        terms["act"],
     ], axis=-1)
 
 
@@ -468,15 +532,26 @@ def _rot_cols_from_quat_wxyz(q):
 
 def compact_obs_numpy(model, consts, data, ref_qpos, ref_qvel, phase, alpha, contact_weights=None):
     """Numpy implementation matching ``make_obs_jax`` (for eval and unit tests)."""
-    q = np.asarray(data.qpos, float)
-    v = np.asarray(data.qvel, float)
+    q = np.asarray(data.qpos, float).reshape(-1)
+    v = np.asarray(data.qvel, float).reshape(-1)
+    ref_qpos = np.asarray(ref_qpos, float).reshape(-1)
+    ref_qvel = np.asarray(ref_qvel, float).reshape(-1)
+    qadr_all = np.asarray(consts["qadr_all"], int)
+    vadr_all = np.asarray(consts["vadr_all"], int)
     qadr = np.asarray(consts["qadr"], int)
     vadr = np.asarray(consts["vadr"], int)
-    q_err = np.asarray(ref_qpos, float)[qadr] - q[qadr]
-    dq_err = np.asarray(ref_qvel, float)[vadr] - v[vadr]
 
+    q_all = q[qadr_all]
+    dq_all = v[vadr_all]
+    q_err = ref_qpos[qadr] - q[qadr]
+    dq_err = ref_qvel[vadr] - v[vadr]
     rz_err = float(ref_qpos[2] - q[2])
+
     xm = np.asarray(data.xmat, float).reshape(-1, 3, 3)[int(consts["root_body"])]
+    gravity_local = -xm[2, :]
+    linvel_local = xm.T @ v[:3]
+    angvel_local = v[3:6]
+
     lat_raw = xm[:2, 0]
     fwd_raw = -xm[:2, 1]
     if np.linalg.norm(lat_raw) >= 1e-6:
@@ -488,13 +563,13 @@ def compact_obs_numpy(model, consts, data, ref_qpos, ref_qvel, phase, alpha, con
     else:
         fwd = np.array([1.0, 0.0])
 
-    R = _rot_cols_from_quat_wxyz(np.asarray(ref_qpos, float)[3:7])
+    R = _rot_cols_from_quat_wxyz(ref_qpos[3:7])
     ref_fwd = -R[:2, 1]
     n = np.linalg.norm(ref_fwd)
     ref_fwd = ref_fwd / max(n, 1e-6) if n >= 1e-6 else np.array([1.0, 0.0])
 
-    dxy = np.asarray(ref_qpos, float)[:2] - q[:2]
-    dv = np.asarray(ref_qvel, float)[:2] - v[:2]
+    dxy = ref_qpos[:2] - q[:2]
+    dv = ref_qvel[:2] - v[:2]
     pos_lat = float(lat @ dxy)
     pos_fwd = float(fwd @ dxy)
     vel_lat = float(lat @ dv)
@@ -512,15 +587,28 @@ def compact_obs_numpy(model, consts, data, ref_qpos, ref_qvel, phase, alpha, con
     else:
         w_l = w_r = 0.0
 
+    act = getattr(data, "act", None)
+    if act is None:
+        act = np.zeros(N_MUSCLES, dtype=np.float64)
+    else:
+        act = np.asarray(act, float).reshape(-1)
+    if act.size >= N_MUSCLES:
+        act = act[:N_MUSCLES]
+    else:
+        act = np.pad(act, (0, N_MUSCLES - act.size))
+
     ph = float(np.clip(phase, 0.0, 1.0))
     out = np.concatenate([
-        q_err, dq_err,
-        [rz_err, tilt],
+        q_all, dq_all, q_err, dq_err,
+        [q[2], rz_err],
+        gravity_local, linvel_local, angvel_local,
+        [tilt],
         [pos_lat, pos_fwd, vel_lat, vel_fwd],
         [heading, np.sin(heading), np.cos(heading)],
         [w_l, w_r],
         [float(alpha)],
         [ph, np.sin(2.0 * np.pi * ph), np.cos(2.0 * np.pi * ph)],
+        act,
     ]).astype(np.float32)
     return out
 
@@ -665,8 +753,18 @@ def mirror_maps(model) -> dict:
         raise RuntimeError("actuator mirror permutation is not an involution")
     if paired != model.nu:
         raise RuntimeError(f"unpaired actuators: {model.nu - paired}")
+    body_joint_names = [n for n in joint_names if n != "root"]
+    body_qadr = np.asarray(
+        [model.jnt_qposadr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, n)]
+         for n in body_joint_names], np.int32)
+    body_vadr = np.asarray(
+        [model.jnt_dofadr[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, n)]
+         for n in body_joint_names], np.int32)
     return {
         "joint_names": joint_names,
+        "body_joint_names": body_joint_names,
+        "body_qadr": body_qadr,
+        "body_vadr": body_vadr,
         "joint_sign_map": sign_map,
         "qpos_perm": qpos_perm,
         "qpos_sign": qpos_sign,
@@ -852,17 +950,41 @@ def expand_motions_with_mirror(motions: list[str], mirror_prob: float, model=Non
 
 
 def mirror_compact_obs_np(obs: np.ndarray, maps: dict) -> np.ndarray:
-    """Transform a compact observation under the left/right mirror.
+    """Transform a full-body compact observation under the left/right mirror.
 
-    Uses the model-derived joint sign/swap map.  The lateral position/velocity
-    errors and the heading error change sign because the mirrored local x axis
-    is reflected; forward terms, root height/tilt, phase and alpha are
-    invariant; w_L and w_R swap.
+    Models the validated joint / actuator reflection:
+
+    * absolute q, dq and the 20 key tracking errors swap left/right joints and
+      apply the model-derived joint sign map;
+    * root height and tilt are invariant; local gravity and local linear
+      velocity negate their local x component; local angular velocity negates
+      its local y/z components (axial-vector reflection);
+    * lateral errors and heading negate; forward terms, phase and alpha are
+      invariant; foot load shares w_L/w_R swap;
+    * the 354-dim muscle activation state is permuted by ``actuator_perm``.
     """
     obs = np.asarray(obs, dtype=np.float64).copy()
-    sign_map = maps["joint_sign_map"]
-    name_to_idx = {n: i for i, n in enumerate(OBS_JOINT_NAMES)}
     out = obs.copy()
+    sign_map = maps["joint_sign_map"]
+
+    # All non-root joints (absolute q and dq) from the model-derived root/joint maps.
+    body_qadr = np.asarray(maps["body_qadr"], dtype=int)
+    body_vadr = np.asarray(maps["body_vadr"], dtype=int)
+    qadr_to_idx = {int(a): j for j, a in enumerate(body_qadr)}
+    vadr_to_idx = {int(a): j for j, a in enumerate(body_vadr)}
+    qpos_perm = np.asarray(maps["qpos_perm"], dtype=int)
+    qpos_sign = np.asarray(maps["qpos_sign"], dtype=float)
+    qvel_perm = np.asarray(maps["qvel_perm"], dtype=int)
+    qvel_sign = np.asarray(maps["qvel_sign"], dtype=float)
+    for j, a in enumerate(body_qadr):
+        src = qadr_to_idx.get(int(qpos_perm[int(a)]), j)
+        out[OBS_Q_ALL + j] = qpos_sign[int(a)] * obs[OBS_Q_ALL + src]
+    for j, a in enumerate(body_vadr):
+        src = vadr_to_idx.get(int(qvel_perm[int(a)]), j)
+        out[OBS_DQ_ALL + j] = qvel_sign[int(a)] * obs[OBS_DQ_ALL + src]
+
+    # 20 key tracking errors.
+    name_to_idx = {n: i for i, n in enumerate(OBS_JOINT_NAMES)}
     for i, name in enumerate(OBS_JOINT_NAMES):
         partner = None
         if name.endswith("_r") or name.endswith("_l"):
@@ -873,12 +995,31 @@ def mirror_compact_obs_np(obs: np.ndarray, maps: dict) -> np.ndarray:
         s = float(sign_map.get(name, 1.0))
         out[OBS_Q_ERR + i] = s * obs[OBS_Q_ERR + j]
         out[OBS_DQ_ERR + i] = s * obs[OBS_DQ_ERR + j]
+
+    # Root-local frame reflects local x; axial angular velocity flips y/z.
+    out[OBS_ROOT_Z] = obs[OBS_ROOT_Z]
+    out[OBS_ROOT_Z_ERR] = obs[OBS_ROOT_Z_ERR]
+    out[OBS_GRAVITY_LOCAL:OBS_GRAVITY_LOCAL + 3] = obs[OBS_GRAVITY_LOCAL:OBS_GRAVITY_LOCAL + 3] * np.array([-1.0, 1.0, 1.0])
+    out[OBS_ROOT_LINVEL_LOCAL:OBS_ROOT_LINVEL_LOCAL + 3] = obs[OBS_ROOT_LINVEL_LOCAL:OBS_ROOT_LINVEL_LOCAL + 3] * np.array([-1.0, 1.0, 1.0])
+    out[OBS_ROOT_ANGVEL_LOCAL:OBS_ROOT_ANGVEL_LOCAL + 3] = obs[OBS_ROOT_ANGVEL_LOCAL:OBS_ROOT_ANGVEL_LOCAL + 3] * np.array([1.0, -1.0, -1.0])
+    out[OBS_ROOT_TILT] = obs[OBS_ROOT_TILT]
+
     out[OBS_POS_LAT] = -obs[OBS_POS_LAT]
+    out[OBS_POS_FWD] = obs[OBS_POS_FWD]
     out[OBS_VEL_LAT] = -obs[OBS_VEL_LAT]
+    out[OBS_VEL_FWD] = obs[OBS_VEL_FWD]
     out[OBS_HEADING] = -obs[OBS_HEADING]
     out[OBS_HEADING_SIN] = -obs[OBS_HEADING_SIN]
+    out[OBS_HEADING_COS] = obs[OBS_HEADING_COS]
     out[OBS_W_L] = obs[OBS_W_R]
     out[OBS_W_R] = obs[OBS_W_L]
+    out[OBS_ALPHA] = obs[OBS_ALPHA]
+    out[OBS_PHASE] = obs[OBS_PHASE]
+    out[OBS_PHASE_SIN] = obs[OBS_PHASE_SIN]
+    out[OBS_PHASE_COS] = obs[OBS_PHASE_COS]
+
+    act_perm = np.asarray(maps["actuator_perm"], dtype=int)
+    out[OBS_ACT:OBS_ACT + N_MUSCLES] = obs[OBS_ACT + act_perm]
     return out.astype(np.float32)
 
 

@@ -1,0 +1,154 @@
+{
+  "stage": "stage1_v2",
+  "observation": {
+    "obs_dim": 583,
+    "n_body_joints": 82,
+    "n_muscles": 354,
+    "components": [
+      "q_all(82)",
+      "dq_all(82)",
+      "q_err(20)",
+      "dq_err(20)",
+      "root_z",
+      "root_z_err",
+      "gravity_local(3)",
+      "root_linvel_local(3)",
+      "root_angvel_local(3)",
+      "root_tilt",
+      "pos_lat",
+      "pos_fwd",
+      "vel_lat",
+      "vel_fwd",
+      "heading/sin/cos(3)",
+      "w_L",
+      "w_R",
+      "alpha",
+      "phase/sin/cos(3)",
+      "data.act(354)"
+    ],
+    "bounded_dims_count": 362
+  },
+  "unit_tests": {
+    "path": "reports/stage1/stage1_unit_tests.json",
+    "all_pass": true,
+    "obs_parity_max_abs_diff_kinematic": 5.21540641784668e-07,
+    "obs_parity_max_abs_diff_contact": 5.960464477539063e-08,
+    "mirror_max_abs_err": 5.960464477539063e-08,
+    "initial_action_mean_zero_obs": 0.11920288950204849,
+    "initial_action_mean_random_obs": 0.11927580088376999,
+    "initial_action_local_sensitivity": 0.20998716354370117,
+    "deadzone_inside_zero_and_zero_grad": true,
+    "deadzone_outside_grad_ok": true
+  },
+  "regression_gates": {
+    "check_residual_identity.py": {
+      "returncode": 0,
+      "elapsed_s": 16
+    },
+    "check_c2_features.py": {
+      "returncode": 0,
+      "elapsed_s": 12
+    },
+    "check_mjx_features.py": {
+      "returncode": 0,
+      "elapsed_s": 23
+    },
+    "test_residual_ppo_step.py": {
+      "returncode": 0,
+      "elapsed_s": 10
+    },
+    "check_mirror_symmetry.py": {
+      "returncode": 0,
+      "elapsed_s": 4
+    }
+  },
+  "local_smoke": {
+    "config": {
+      "num_envs": 64,
+      "rollout_len": 32,
+      "updates": 5,
+      "epochs": 1,
+      "minibatches": 8,
+      "actor_hidden": [
+        512,
+        512
+      ],
+      "critic_hidden": [
+        512,
+        512
+      ],
+      "lr": 0.0001,
+      "anneal_lr": true,
+      "init_bias": -1.0,
+      "lambda_pre": 0.01,
+      "kl_stop": 0.06,
+      "grad_clip": 0.5,
+      "mirror_prob": 0.5
+    },
+    "wall_s": 69.6,
+    "peak_gpu_memory_used_mb": 1286,
+    "peak_gpu_memory_used_gib": 1.256,
+    "all_finite": true,
+    "first_update": {
+      "action_mean": "0.1558",
+      "action_mean_det": "0.11964",
+      "act_mean": "0.20852",
+      "act_p95": "0.36205",
+      "approx_kl": "0.08672",
+      "ctrl_saturation_fraction": "0.00506",
+      "mu_rms": "1.00356",
+      "executed_minibatches": "4",
+      "planned_minibatches": "8",
+      "kl_stop_triggered": "True",
+      "episode_return": "8.9443",
+      "reward_mean": "0.6258",
+      "mean_episode_duration_s": "0.134"
+    },
+    "last_update": {
+      "action_mean": "0.1554",
+      "action_mean_det": "0.11928",
+      "act_mean": "0.22324",
+      "act_p95": "0.36634",
+      "approx_kl": "0.00178",
+      "ctrl_saturation_fraction": "0.00495",
+      "mu_rms": "1.00195",
+      "executed_minibatches": "8",
+      "planned_minibatches": "8",
+      "kl_stop_triggered": "False",
+      "episode_return": "4.7576",
+      "reward_mean": "0.4921",
+      "mean_episode_duration_s": "0.957"
+    },
+    "checkpoint": "runs/stage1_v2_smoke/hemi_policy.npz",
+    "eval_closed_loop": {
+      "beta_0": {
+        "n_episodes": 1,
+        "n_completed": 0,
+        "completion_rate": 0.0,
+        "wilson95": [
+          0.0,
+          0.7935
+        ],
+        "median_survival_s": 0.68,
+        "ctrl_saturation_fraction": 0.0,
+        "ctrl_saturation_upper": 0.0,
+        "ctrl_saturation_lower": 0.0,
+        "mean_action": 0.11922
+      },
+      "beta_1": {
+        "n_episodes": 1,
+        "n_completed": 0,
+        "completion_rate": 0.0,
+        "wilson95": [
+          0.0,
+          0.7935
+        ],
+        "median_survival_s": 0.69,
+        "ctrl_saturation_fraction": 0.00475,
+        "ctrl_saturation_upper": 0.0,
+        "ctrl_saturation_lower": 0.00475,
+        "mean_action": 0.15491
+      }
+    }
+  }
+}

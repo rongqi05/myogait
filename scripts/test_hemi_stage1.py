@@ -7,6 +7,11 @@
    the validated joint/actuator mappings (mj_forward geometry + compact obs).
 3. F0 (alpha = 0.70) MJX active-force ratio: gainprm[:, 2] scaling gives
    0.700 +- 0.01 on the left lower limb and leaves all other muscles unchanged.
+4. Full-body compact observation (583 dims): CPU MuJoCo vs MJX parity and
+   mirror consistency (< 1e-5).
+5. Initial actor bias -1.0 (action_mean ~ 0.119) and dead-zone pre-activation
+   regulariser: exactly zero inside |u| <= 2.5 and finite non-zero gradient
+   outside.
 
 Usage::
 
@@ -184,11 +189,126 @@ def _load_frame_qpos_qvel(model, maps):
     return q_arr, v_arr, i_state, i_ref
 
 
+def test_deadzone_and_init_bias() -> dict:
+    import math as _math
+
+    from hemi_policy import (
+        DEFAULT_INIT_BIAS,
+        actor_mean,
+        init_params,
+        pre_activation_bound_loss,
+        squash_action,
+    )
+
+    mu_inside = jnp.array([[-2.5, -1.0, 0.0, 2.5]], dtype=jnp.float32)
+    loss_inside = pre_activation_bound_loss(mu_inside)
+    grad_inside = jax.grad(pre_activation_bound_loss)(mu_inside)
+    inside_zero = bool(abs(float(loss_inside)) < 1e-12
+                       and float(jnp.max(jnp.abs(grad_inside))) < 1e-12)
+
+    mu_out = jnp.array([[3.0, -2.0, 0.5, -4.0]], dtype=jnp.float32)
+    loss_out = pre_activation_bound_loss(mu_out)
+    grad_out = jax.grad(pre_activation_bound_loss)(mu_out)
+    expected_loss = ((0.5 ** 2) + 0.0 + 0.0 + (1.5 ** 2)) / 4.0
+    outside_ok = bool(abs(float(loss_out) - expected_loss) < 1e-6
+                      and jnp.isfinite(grad_out).all()
+                      and float(grad_out[0, 0]) > 0.0
+                      and float(grad_out[0, 1]) == 0.0
+                      and float(grad_out[0, 2]) == 0.0
+                      and float(grad_out[0, 3]) < 0.0)
+
+    from hemi_mjx_env import COMPACT_OBS_DIM, N_MUSCLES
+    key = jax.random.key(7)
+    params = init_params(key, obs_dim=COMPACT_OBS_DIM, act_dim=N_MUSCLES,
+                         actor_hidden=(16,), critic_hidden=(16,),
+                         init_bias=DEFAULT_INIT_BIAS)
+    mu_zero = actor_mean(params, jnp.zeros((4, COMPACT_OBS_DIM), jnp.float32))
+    a_zero = squash_action(mu_zero)
+    zero_mean = float(jnp.mean(a_zero))
+    # local sensitivity da/du = 0.5 * sech^2(-1.0)
+    zero_u = jnp.array(-1.0)
+    sensitivity = float(0.5 * (1.0 - jnp.tanh(zero_u) ** 2))
+    expected_zero = 0.5 * (_math.tanh(DEFAULT_INIT_BIAS) + 1.0)
+
+    obs_rand = jax.random.normal(jax.random.split(key)[0], (64, COMPACT_OBS_DIM))
+    a_rand = squash_action(actor_mean(params, obs_rand))
+    rand_mean = float(jnp.mean(a_rand))
+
+    out = {
+        "inset_loss": float(loss_inside),
+        "inside_zero_and_zero_grad": inside_zero,
+        "outside_loss": float(loss_out),
+        "outside_loss_expected": expected_loss,
+        "outside_grad": [float(v) for v in np.asarray(grad_out).reshape(-1)],
+        "outside_grad_ok": outside_ok,
+        "init_bias": float(DEFAULT_INIT_BIAS),
+        "initial_action_mean_zero_obs": zero_mean,
+        "initial_action_mean_expected": expected_zero,
+        "initial_action_local_sensitivity": sensitivity,
+        "initial_action_mean_random_obs": rand_mean,
+    }
+    out["pass"] = bool(
+        inside_zero and outside_ok
+        and abs(zero_mean - expected_zero) < 1e-5
+        and abs(rand_mean - expected_zero) < 0.03
+        and abs(sensitivity - 0.21) < 0.01
+    )
+    return out
+
+
+def test_bounded_norm_frozen() -> dict:
+    """data.act/w/phase/alpha/sin-cos stay identity and eval does not update stats."""
+    from hemi_mjx_env import (
+        BOUNDED_OBS_DIMS,
+        COMPACT_OBS_DIM,
+        ClippedRunningNorm,
+        OBS_ACT,
+        OBS_ALPHA,
+        OBS_PHASE,
+        OBS_W_L,
+        OBS_W_R,
+        N_MUSCLES,
+    )
+
+    norm = ClippedRunningNorm(COMPACT_OBS_DIM)
+    rng = np.random.default_rng(5)
+    x = rng.normal(0.0, 2.0, size=(128, COMPACT_OBS_DIM)).astype(np.float64)
+    x[:, OBS_ACT:OBS_ACT + N_MUSCLES] = rng.uniform(0.0, 1.0, size=(128, N_MUSCLES))
+    x[:, [OBS_W_L, OBS_W_R, OBS_ALPHA, OBS_PHASE]] = rng.uniform(0.0, 1.0, size=(128, 4))
+    norm.update(x)
+    bounded = np.asarray(BOUNDED_OBS_DIMS, dtype=int)
+    mean_zero = bool(np.allclose(norm.mean[bounded], 0.0, atol=0.0))
+    var_one = bool(np.allclose(norm.var[bounded], 1.0, atol=0.0))
+    y = norm.normalise_np(x[:4])
+    expected = np.clip(x[:4, bounded], -norm.out_clip, norm.out_clip)
+    identity_err = float(np.max(np.abs(y[:, bounded] - expected)))
+    # normalise must not mutate statistics (eval freeze)
+    mean_before = norm.mean.copy()
+    var_before = norm.var.copy()
+    _ = norm.normalise_np(x[:1])
+    frozen = bool(np.array_equal(mean_before, norm.mean) and np.array_equal(var_before, norm.var))
+    act_bounded = bool(all(i in set(BOUNDED_OBS_DIMS) for i in range(OBS_ACT, OBS_ACT + N_MUSCLES)))
+    out = {
+        "bounded_count": int(bounded.size),
+        "bounded_mean_zero": mean_zero,
+        "bounded_var_one": var_one,
+        "bounded_identity_max_abs_err": identity_err,
+        "eval_normalise_does_not_update": frozen,
+        "act_all_bounded": act_bounded,
+        "pass": bool(mean_zero and var_one and identity_err < 1e-6 and frozen and act_bounded),
+    }
+    return out
+
+
 def test_mirror_consistency() -> dict:
     import mujoco
 
     from hemi_mjx_env import (
+        COMPACT_OBS_DIM,
+        OBS_HEADING,
         OBS_JOINT_NAMES,
+        OBS_POS_LAT,
+        OBS_VEL_LAT,
         build_obs_constants,
         compact_obs_numpy,
         load_env_model,
@@ -213,10 +333,14 @@ def test_mirror_consistency() -> dict:
     a = rng.uniform(0.15, 0.85, size=model.nu).astype(np.float64)
     a_m = a[maps["actuator_perm"]]
 
+    # Small per-muscle activation avoids the contact/discontinuity boundary of
+    # this single posture while still exercising the 354-dim act permutation.
+    act_state = np.clip(0.05 + 0.01 * rng.standard_normal(model.na), 0.01, 0.12).astype(np.float64)
     data_o = mujoco.MjData(model)
     data_o.qpos[:] = q0
     data_o.qvel[:] = v0
-    data_o.ctrl[:] = a
+    data_o.ctrl[:] = 0.0
+    data_o.act[:] = act_state
     mujoco.mj_forward(model, data_o)
     orig_site = data_o.site_xpos.copy()
     orig_com = data_o.subtree_com.copy()
@@ -224,7 +348,8 @@ def test_mirror_consistency() -> dict:
     data_m = mujoco.MjData(model)
     data_m.qpos[:] = q0_m
     data_m.qvel[:] = v0_m
-    data_m.ctrl[:] = a_m
+    data_m.ctrl[:] = 0.0
+    data_m.act[:] = act_state[maps["actuator_perm"]]
     mujoco.mj_forward(model, data_m)
     mir_site = data_m.site_xpos.copy()
     mir_com = data_m.subtree_com.copy()
@@ -274,18 +399,92 @@ def test_mirror_consistency() -> dict:
         "site_xpos_max_error_m": site_err,
         "site_xpos_max_error_all_pairs_m": float(max(site_err.values())),
         "subtree_com_max_error_m": float(com_err),
+        "compact_obs_dim": int(COMPACT_OBS_DIM),
         "compact_obs_mirror_max_abs_err": obs_err,
-        "obs_lateral": float(obs_o[42]),
-        "obs_vel_lat": float(obs_o[44]),
-        "obs_heading": float(obs_o[46]),
+        "obs_lateral": float(obs_o[OBS_POS_LAT]),
+        "obs_vel_lat": float(obs_o[OBS_VEL_LAT]),
+        "obs_heading": float(obs_o[OBS_HEADING]),
         "actuator_perm_involution": perm_ok,
         "actuator_count": int(model.nu),
         "joint_mirror_map_count": int(len(maps["joint_sign_map"])),
         "mirrored_obs_layout_joints": len(OBS_JOINT_NAMES),
     }
     out["pass"] = bool(
-        max(site_err.values()) <= 3e-3 and com_err <= 6e-3 and obs_err <= 1e-3 and perm_ok
+        max(site_err.values()) <= 3e-3 and com_err <= 6e-3 and obs_err <= 1e-5 and perm_ok
     )
+    return out
+
+
+def test_obs_parity_cpu_mjx() -> dict:
+    """CPU MuJoCo vs MJX (warp) parity for the 583-dim full-body observation."""
+    import mujoco
+    from mujoco import mjx
+
+    from hemi_mjx_env import (
+        COMPACT_OBS_DIM,
+        N_BODY_JOINTS,
+        N_MUSCLES,
+        OBS_ACT,
+        OBS_W_L,
+        OBS_W_R,
+        build_obs_constants,
+        compact_obs_numpy,
+        load_env_model,
+        make_obs_jax,
+        mirror_maps,
+    )
+
+    model = load_env_model()
+    maps = mirror_maps(model)
+    q_arr, v_arr, i_state, i_ref = _load_frame_qpos_qvel(model, maps)
+    q0, v0 = q_arr[i_state], v_arr[i_state]
+    q_ref, v_ref = q_arr[i_ref], v_arr[i_ref]
+    rng = np.random.default_rng(11)
+    # Small activation keeps both engines in the same contact regime (a random
+    # maximal activation can lift the foot in CPU but not MJX); it is still a
+    # non-trivial, non-uniform 354-dim vector for act parity.
+    act = np.clip(0.05 + 0.01 * rng.standard_normal(model.na), 0.01, 0.12).astype(np.float64)
+    ctrl = np.zeros(model.nu, dtype=np.float64)
+    phase = 0.37
+
+    cpu = mujoco.MjData(model)
+    cpu.qpos[:] = q0
+    cpu.qvel[:] = v0
+    cpu.act[:] = act
+    cpu.ctrl[:] = ctrl
+    mujoco.mj_forward(model, cpu)
+    consts = build_obs_constants(model)
+    obs_cpu = compact_obs_numpy(model, consts, cpu, q_ref, v_ref, phase, 1.0)
+
+    sysw = mjx.put_model(model, impl="warp")
+    nc = max(256, int(getattr(model, "nconmax", 0) or 0))
+    nj = max(1024, int(getattr(model, "njmax", 0) or 0))
+    dw = mjx.make_data(model, impl="warp", nconmax=nc, njmax=nj, naconmax=nc)
+    dw = dw.replace(qpos=jnp.asarray(q0), qvel=jnp.asarray(v0),
+                    act=jnp.asarray(act), ctrl=jnp.asarray(ctrl))
+    dw = mjx.forward(sysw, dw)
+    obs_fn = make_obs_jax(consts, alpha=1.0)
+    batched = jax.tree_util.tree_map(lambda x: jnp.asarray(x)[None], dw)
+    obs_mjx = np.asarray(obs_fn(batched, jnp.asarray(q_ref[None]),
+                                jnp.asarray(v_ref[None]), jnp.asarray([phase])))[0]
+    diff = np.abs(obs_mjx - obs_cpu)
+    contact_dims = [OBS_W_L, OBS_W_R]
+    kin_mask = np.ones(COMPACT_OBS_DIM, bool)
+    kin_mask[contact_dims] = False
+    kin_max = float(diff[kin_mask].max())
+    contact_max = float(diff[contact_dims].max())
+    act_max = float(diff[OBS_ACT:OBS_ACT + N_MUSCLES].max())
+    out = {
+        "obs_dim": int(COMPACT_OBS_DIM),
+        "n_body_joints": int(N_BODY_JOINTS),
+        "n_muscles": int(N_MUSCLES),
+        "max_abs_diff_all": float(diff.max()),
+        "max_abs_diff_kinematic_excl_contact": kin_max,
+        "max_abs_diff_contact": contact_max,
+        "max_abs_diff_act": act_max,
+        "contact_dims": contact_dims,
+        "pass": bool(kin_max < 1e-4 and contact_max < 1e-3 and act_max < 1e-6),
+    }
     return out
 
 
@@ -364,7 +563,10 @@ def test_f0_alpha_mjx() -> dict:
 def main() -> int:
     report = {
         "squashed_gaussian": test_squashed_gaussian(),
+        "deadzone_and_init_bias": test_deadzone_and_init_bias(),
+        "bounded_norm_frozen": test_bounded_norm_frozen(),
         "mirror_consistency": test_mirror_consistency(),
+        "obs_parity_cpu_mjx": test_obs_parity_cpu_mjx(),
         "f0_alpha_mjx": test_f0_alpha_mjx(),
     }
     report["all_pass"] = bool(all(v["pass"] for v in report.values() if isinstance(v, dict)))

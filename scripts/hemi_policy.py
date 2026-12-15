@@ -22,9 +22,11 @@ squashed dimension is computed by Gauss-Hermite quadrature:
     H(a) = H(u) - sum_d E_{u_d ~ N(mu_d, sigma_d^2)}[log |da/du_d|].
 
 Actor and critic are independent MLPs (no shared trunk).  The PPO objective
-adds the clipped value loss, the pre-activation regulariser
-``lambda_pre * E[u^2]`` (with ``E[u^2] = mean(mu^2 + sigma^2)``), and optional
-entropy bonus, plus a weight-decay mask so AdamW only decays weight matrices.
+adds the clipped value loss, a dead-zone soft-bound regulariser
+``lambda_pre * mean(relu(|mu| - 2.5)^2)`` on the pre-activation mean (zero for
+``|mu| <= 2.5``, so muscles are free to relax and only extreme saturation is
+penalised), and an optional entropy bonus, plus a weight-decay mask so AdamW
+only decays weight matrices.
 """
 
 from __future__ import annotations
@@ -43,11 +45,14 @@ _GH_N, _GH_W = np.polynomial.hermite.hermgauss(8)
 _GH_NODES = jnp.asarray(_GH_N * np.sqrt(2.0), dtype=jnp.float32)
 _GH_WEIGHTS = jnp.asarray(_GH_W / np.sqrt(np.pi), dtype=jnp.float32)
 
-DEFAULT_ACTOR_HIDDEN = (256, 128)
-DEFAULT_CRITIC_HIDDEN = (256, 128)
+DEFAULT_ACTOR_HIDDEN = (512, 512)
+DEFAULT_CRITIC_HIDDEN = (512, 512)
 DEFAULT_LOG_STD_INIT = math.log(0.5)
 DEFAULT_STD_MIN = 0.05
 DEFAULT_STD_MAX = 2.0
+DEFAULT_INIT_BIAS = -1.0
+DEFAULT_LAMBDA_PRE = 0.01
+PRE_ACT_BOUND_THRESHOLD = 2.5
 
 
 def _glorot(shape, key):
@@ -57,12 +62,16 @@ def _glorot(shape, key):
 
 def init_params(key, obs_dim: int, act_dim: int,
                 actor_hidden=DEFAULT_ACTOR_HIDDEN, critic_hidden=DEFAULT_CRITIC_HIDDEN,
-                log_std_init: float = DEFAULT_LOG_STD_INIT):
+                log_std_init: float = DEFAULT_LOG_STD_INIT,
+                init_bias: float = DEFAULT_INIT_BIAS):
     """Separate actor/critic MLPs.
 
-    The critic's last layer is zero (V == 0 at init); the actor's last layer is
-    small-initialised so the initial mean pre-activation is close to zero
-    (activation around 0.5) rather than an extreme boundary.
+    The critic's last layer is zero (V == 0 at init).  The actor's last layer
+    weight is small-initialised and its output bias defaults to ``init_bias =
+    -1.0``, giving an initial excitation of ``a ~ 0.119`` (local sensitivity
+    ``da/du ~ 0.21``): far from the co-contraction midpoint 0.5 while still
+    sensitive to exploration noise (unlike -1.5, which is too desensitised at
+    startup).
     """
     keys = jax.random.split(key, 10)
     actor = {}
@@ -73,7 +82,7 @@ def init_params(key, obs_dim: int, act_dim: int,
         prev = h
     actor[f"w{len(actor_hidden)+1}"] = 0.01 * jax.random.normal(
         keys[len(actor_hidden)], (prev, act_dim), dtype=jnp.float32)
-    actor[f"b{len(actor_hidden)+1}"] = jnp.zeros((act_dim,))
+    actor[f"b{len(actor_hidden)+1}"] = jnp.full((act_dim,), float(init_bias), dtype=jnp.float32)
     actor["log_std"] = jnp.full((act_dim,), float(log_std_init), dtype=jnp.float32)
 
     critic = {}
@@ -89,10 +98,11 @@ def init_params(key, obs_dim: int, act_dim: int,
 
 
 def _mlp(p, x, n_layers):
+    """MLP with SiLU hidden activations and a linear output layer."""
     h = x
-    for i in range(1, n_layers + 1):
+    for i in range(1, n_layers):
         h = jax.nn.silu(h @ p[f"w{i}"] + p[f"b{i}"])
-    return h
+    return h @ p[f"w{n_layers}"] + p[f"b{n_layers}"]
 
 
 def _actor_layers(params):
@@ -157,6 +167,17 @@ def pre_activation_energy(mu, std):
     return jnp.mean(mu ** 2 + std ** 2)
 
 
+def pre_activation_bound_loss(mu, threshold: float = PRE_ACT_BOUND_THRESHOLD):
+    """Dead-zone soft boundary penalty on the pre-activation mean.
+
+    ``mean(relu(|mu| - threshold)^2)`` is exactly zero for ``|mu| <= 2.5``
+    (covering ``a in [0.007, 0.993]``) and grows quadratically beyond it,
+    preventing extreme saturation without penalising relaxed muscles.
+    """
+    excess = jax.nn.relu(jnp.abs(mu) - float(threshold))
+    return jnp.mean(excess ** 2)
+
+
 def sample_action(params, obs_norm, key=None, beta: float = 1.0,
                   std_min: float = DEFAULT_STD_MIN, std_max: float = DEFAULT_STD_MAX):
     """Return (a, u, logp, mu, std).
@@ -207,8 +228,9 @@ def build_optimizer(params, lr, weight_decay: float = 1e-4, clip_norm: float = 0
 
 
 def ppo_loss(params, batch, clip_eps: float = 0.2, vf_coef: float = 0.5,
-             ent_coef: float = 0.0, lambda_pre: float = 0.02,
-             std_min: float = DEFAULT_STD_MIN, std_max: float = DEFAULT_STD_MAX):
+             ent_coef: float = 0.0, lambda_pre: float = DEFAULT_LAMBDA_PRE,
+             std_min: float = DEFAULT_STD_MIN, std_max: float = DEFAULT_STD_MAX,
+             bound_threshold: float = PRE_ACT_BOUND_THRESHOLD):
     obs, u, logp_old, adv, ret, val_old = batch
     mu = actor_mean(params, obs)
     std = actor_std(params, std_min, std_max)
@@ -224,12 +246,12 @@ def ppo_loss(params, batch, clip_eps: float = 0.2, vf_coef: float = 0.5,
     v_clipped = val_old + jnp.clip(v - val_old, -clip_eps, clip_eps)
     vf_loss = 0.5 * jnp.maximum((v - ret) ** 2, (v_clipped - ret) ** 2).mean()
 
-    pre_energy = pre_activation_energy(mu, std)
+    bound_loss = pre_activation_bound_loss(mu, bound_threshold)
     if ent_coef != 0.0:
         entropy = jnp.mean(squashed_gaussian_entropy(mu, std))
     else:
         entropy = jnp.array(0.0, dtype=mu.dtype)
-    loss = pg_loss + vf_coef * vf_loss + lambda_pre * pre_energy - ent_coef * entropy
+    loss = pg_loss + vf_coef * vf_loss + lambda_pre * bound_loss - ent_coef * entropy
 
     approx_kl = jnp.mean((ratio - 1.0) - log_ratio)
     clip_frac = jnp.mean((jnp.abs(ratio - 1.0) > clip_eps).astype(jnp.float32))
@@ -238,7 +260,7 @@ def ppo_loss(params, batch, clip_eps: float = 0.2, vf_coef: float = 0.5,
     mu_rms = jnp.sqrt(jnp.mean(mu ** 2) + 1e-12)
     metrics = {
         "pg_loss": pg_loss, "vf_loss": vf_loss, "entropy_mean": entropy,
-        "pre_act_reg": lambda_pre * pre_energy, "pre_act_energy": pre_energy,
+        "pre_act_reg": lambda_pre * bound_loss, "bound_loss": bound_loss,
         "approx_kl": approx_kl, "clip_frac": clip_frac, "explained_var": explained_var,
         "ratio_mean": jnp.mean(ratio), "mu_rms": mu_rms,
         "std_mean": jnp.mean(std), "v_mean": jnp.mean(v),

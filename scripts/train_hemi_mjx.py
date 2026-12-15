@@ -7,7 +7,7 @@ environment and reward/terminal handling).  The policy is a separate actor and
 critic trained from randomly initialised weights.
 
 Key properties:
-  * compact observation (55 dims) from ``hemi_mjx_env`` + clipped RunningNorm;
+  * full-body compact observation (583 dims) from ``hemi_mjx_env`` + clipped RunningNorm;
   * squashed Gaussian actions in (0, 1) mapped directly to the 354 muscle
     activations, with exact Jacobian-corrected log-prob and Gauss-Hermite
     entropy;
@@ -44,6 +44,8 @@ from hemi_mjx_env import (
     ClippedRunningNorm,
     DEFAULT_CHECKPOINT,
     DEFAULT_REWARD_WEIGHTS,
+    N_MUSCLES,
+    OBS_ACT,
     REWARD_TERM_NAMES,
     build_hemi_env,
     load_manifest_motions,
@@ -51,6 +53,8 @@ from hemi_mjx_env import (
     obs_layout,
 )
 from hemi_policy import (
+    DEFAULT_INIT_BIAS,
+    DEFAULT_LAMBDA_PRE,
     DEFAULT_STD_MAX,
     DEFAULT_STD_MIN,
     actor_mean,
@@ -106,18 +110,20 @@ def build_rollout(env, rollout_len: int, gamma: float, lam: float,
             sat = jnp.maximum(sat_upper, sat_lower)
             mu_sq = jnp.mean(mu ** 2, axis=-1)
             a_mean = jnp.mean(a, axis=-1)
+            mu_action_mean = jnp.mean(squash_action(mu), axis=-1)
 
             out = (
                 obs_norm, state.obs_raw, u, logp, value, reward,
                 done.astype(jnp.float32), absorbing.astype(jnp.float32),
                 v_trunc, info["episode_length_done"], info["reward_terms"],
-                sat, sat_upper, sat_lower, mu_sq, a_mean,
+                sat, sat_upper, sat_lower, mu_sq, a_mean, mu_action_mean,
             )
             return (next_state, key), out
 
         (state_f, key_f), out = jax.lax.scan(body, (state, key), None, rollout_len)
         (obs_norm, obs_raw, u, logp, value, rew, done, absorbing, v_trunc,
-         ep_len_done, comps, sat, sat_upper, sat_lower, mu_sq, a_mean) = out
+         ep_len_done, comps, sat, sat_upper, sat_lower, mu_sq, a_mean,
+         mu_action_mean) = out
 
         obs_f = normalise_jax(state_f.obs_raw, norm_mean, norm_var)
         v_final = critic_value(params, obs_f)
@@ -128,7 +134,7 @@ def build_rollout(env, rollout_len: int, gamma: float, lam: float,
             "value": value, "rew": rew, "done": done, "absorbing": absorbing,
             "adv": adv, "ret": ret, "ep_len_done": ep_len_done, "reward_terms": comps,
             "sat": sat, "sat_upper": sat_upper, "sat_lower": sat_lower,
-            "mu_sq": mu_sq, "a_mean": a_mean,
+            "mu_sq": mu_sq, "a_mean": a_mean, "mu_action_mean": mu_action_mean,
         }
         return (state_f, key_f), aux
 
@@ -146,23 +152,26 @@ def main() -> int:
     ap.add_argument("--num_envs", type=int, default=64)
     ap.add_argument("--rollout_len", type=int, default=64)
     ap.add_argument("--updates", type=int, default=100)
-    ap.add_argument("--epochs", type=int, default=2)
+    ap.add_argument("--epochs", type=int, default=1)
     ap.add_argument("--minibatches", type=int, default=8)
-    ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--lr", type=float, default=1e-4)
     ap.add_argument("--weight_decay", type=float, default=1e-4)
-    ap.add_argument("--anneal_lr", action="store_true")
+    ap.add_argument("--anneal_lr", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--grad_clip", type=float, default=0.5)
     ap.add_argument("--gamma", type=float, default=0.99)
     ap.add_argument("--lam", type=float, default=0.95)
     ap.add_argument("--clip_eps", type=float, default=0.2)
-    ap.add_argument("--kl_stop", type=float, default=0.03)
+    # Joint (full 354-dim action) KL threshold; never divide this by 354.
+    ap.add_argument("--kl_stop", type=float, default=0.06)
     ap.add_argument("--vf_coef", type=float, default=0.5)
     ap.add_argument("--ent_coef", type=float, default=0.0)
-    ap.add_argument("--lambda_pre", type=float, default=0.02)
+    ap.add_argument("--lambda_pre", type=float, default=DEFAULT_LAMBDA_PRE)
+    ap.add_argument("--init_bias", type=float, default=DEFAULT_INIT_BIAS)
     ap.add_argument("--std_init", type=float, default=math.log(0.5))
     ap.add_argument("--std_min", type=float, default=DEFAULT_STD_MIN)
     ap.add_argument("--std_max", type=float, default=DEFAULT_STD_MAX)
-    ap.add_argument("--actor_hidden", type=int, nargs="+", default=[256, 128])
-    ap.add_argument("--critic_hidden", type=int, nargs="+", default=[256, 128])
+    ap.add_argument("--actor_hidden", type=int, nargs="+", default=[512, 512])
+    ap.add_argument("--critic_hidden", type=int, nargs="+", default=[512, 512])
     ap.add_argument("--horizon", type=int, default=1000)
     ap.add_argument("--alpha", type=float, default=1.0)
     ap.add_argument("--mirror_prob", type=float, default=0.5)
@@ -199,13 +208,14 @@ def main() -> int:
     params = init_params(
         key, obs_dim=env.obs_dim, act_dim=env.act_dim,
         actor_hidden=tuple(args.actor_hidden), critic_hidden=tuple(args.critic_hidden),
-        log_std_init=args.std_init,
+        log_std_init=args.std_init, init_bias=args.init_bias,
     )
     n_trans = int(args.num_envs * args.rollout_len)
     mb_size = max(1, n_trans // args.minibatches)
     grad_steps_per_update = args.epochs * int(math.ceil(n_trans / mb_size))
     total_grad_steps = int(args.updates * grad_steps_per_update)
     opt = build_optimizer(params, args.lr, weight_decay=args.weight_decay,
+                          clip_norm=args.grad_clip,
                           total_grad_steps=total_grad_steps, anneal_lr=args.anneal_lr)
     opt_state = opt.init(params)
     print(f"[optim] {args.lr} lr, wd={args.weight_decay}, {grad_steps_per_update} grad steps/update x "
@@ -252,11 +262,27 @@ def main() -> int:
         sat_lower = float(np.mean(np.asarray(aux["sat_lower"])))
         mu_rms = float(np.sqrt(np.mean(np.asarray(aux["mu_sq"]))))
         a_mean = float(np.mean(np.asarray(aux["a_mean"])))
+        action_mean_det = float(np.mean(np.asarray(aux["mu_action_mean"])))
+        # Observed muscle activation state data.act from the raw observation.
+        act_obs_all = obs_raw[:, OBS_ACT:OBS_ACT + N_MUSCLES]
+        act_mean = float(np.mean(act_obs_all))
+        act_p95 = float(np.percentile(act_obs_all, 95))
         ep_done = np.asarray(aux["ep_len_done"]).reshape(n_trans)
         done_mask = done_all > 0.5
         done_count = int(done_mask.sum())
         mean_ep_len = float(ep_done[done_mask].mean()) if done_count else 0.0
         comps = np.asarray(aux["reward_terms"]).reshape(n_trans, len(REWARD_TERM_NAMES))
+        rew_mat = rew_all.reshape(args.rollout_len, args.num_envs)
+        done_mat = done_all.reshape(args.rollout_len, args.num_envs)
+        running_ret = np.zeros(args.num_envs, dtype=np.float64)
+        episode_returns = []
+        for t in range(args.rollout_len):
+            running_ret += rew_mat[t]
+            ended = done_mat[t] > 0.5
+            if ended.any():
+                episode_returns.extend(running_ret[ended].tolist())
+                running_ret[ended] = 0.0
+        episode_return = float(np.mean(episode_returns)) if episode_returns else 0.0
 
         norm.update(obs_raw)
         norm_mean = jnp.asarray(norm.mean, jnp.float32)
@@ -269,11 +295,14 @@ def main() -> int:
         )
         metrics = {}
         stop = False
+        planned_minibatches = args.epochs * int(math.ceil(n_trans / mb_size))
+        executed_minibatches = 0
         for ep in range(args.epochs):
             perm = np.random.default_rng([args.seed, update, ep]).permutation(n_trans)
             for i in range(0, n_trans, mb_size):
                 sel = jnp.asarray(perm[i:i + mb_size])
                 params, opt_state, metrics = _step(params, opt_state, tuple(x[sel] for x in batch_full))
+                executed_minibatches += 1
                 if float(metrics["approx_kl"]) > args.kl_stop:
                     stop = True
                     break
@@ -297,6 +326,13 @@ def main() -> int:
             "ctrl_saturation_upper": round(sat_upper, 5),
             "ctrl_saturation_lower": round(sat_lower, 5),
             "action_mean": round(a_mean, 5),
+            "action_mean_det": round(action_mean_det, 5),
+            "act_mean": round(act_mean, 5),
+            "act_p95": round(act_p95, 5),
+            "episode_return": round(episode_return, 4),
+            "executed_minibatches": int(executed_minibatches),
+            "planned_minibatches": int(planned_minibatches),
+            "kl_stop_triggered": bool(stop),
             "reward_mean": round(float(rew_all.mean()), 4),
             "termination_rate": round(float(done_all.mean()), 4),
             "terminated_rate": round(float(absorbing_all.mean()), 4),
@@ -317,6 +353,7 @@ def main() -> int:
                 "actor_hidden": list(args.actor_hidden), "critic_hidden": list(args.critic_hidden),
                 "std_min": args.std_min, "std_max": args.std_max,
                 "alpha": args.alpha, "mirror_prob": args.mirror_prob,
+                "init_bias": args.init_bias,
                 "motions": motions, "expanded_motions": env.motions,
                 "reward_weights": DEFAULT_REWARD_WEIGHTS,
             }
@@ -329,6 +366,7 @@ def main() -> int:
         "actor_hidden": list(args.actor_hidden), "critic_hidden": list(args.critic_hidden),
         "std_min": args.std_min, "std_max": args.std_max,
         "alpha": args.alpha, "mirror_prob": args.mirror_prob,
+        "init_bias": args.init_bias,
         "motions": motions, "expanded_motions": env.motions,
         "reward_weights": DEFAULT_REWARD_WEIGHTS, "args": vars(args),
     }
