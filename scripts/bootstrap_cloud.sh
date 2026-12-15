@@ -22,17 +22,46 @@ if [ ! -x "$PY" ]; then
   fi
   PY="$ROOT/.venv/bin/python"
 fi
+if ! "$PY" -m pip --version >/dev/null 2>&1; then
+  "$PY" -m ensurepip --upgrade
+fi
 "$PY" -m pip install --upgrade pip setuptools wheel
 
 echo "--- installing dependencies with configs/constraints.txt ---"
 "$PY" -m pip install -c "$ROOT/configs/constraints.txt" \
   numpy==2.2.6 "scipy>=1.14.0" mujoco==3.4.0 mujoco-mjx==3.4.0 \
   warp-lang==1.10.0 "jax[cuda12]==0.7.2" jaxlib==0.7.2 \
-  flax==0.12.0 optax==0.2.8 orbax-checkpoint==0.11.37 distrax==0.1.7 \
+  flax==0.12.0 optax==0.2.8 orbax-checkpoint==0.11.37 \
+  absl-py "chex==0.1.92" "six>=1.10.0" decorator cloudpickle \
+  "gast>=0.3.2" dm-tree \
   hydra-core pyyaml "ml-collections>=1.1.0" opencv-python gitpython \
   "lxml>=6.0.0" tqdm huggingface_hub "imageio>=2.37.0" \
   "imageio-ffmpeg>=0.6.0" "glfw>=2.9.0" "seaborn>=0.13.2" \
   metrx "wandb>=0.19.10" "viser>=1.0.10" "trimesh>=4.0.0" "Pillow>=10.0.0"
+
+# distrax 0.1.7 depends on tfp-nightly, a prerelease-only package that many
+# PyPI mirrors (e.g. Aliyun) omit; install it explicitly from PyPI and then
+# install distrax with --no-deps so pip's resolver never searches the mirror
+# for tfp-nightly.
+echo "--- installing tfp-nightly + distrax ---"
+TFP_NIGHTLY_VERSION="0.26.0.dev20261029"
+TFP_NIGHTLY_WHEEL="tfp_nightly-${TFP_NIGHTLY_VERSION}-py2.py3-none-any.whl"
+TFP_NIGHTLY_URL="https://files.pythonhosted.org/packages/51/d2/6244679e95fbd7c3e56ea6564e23aef2ece45ee888cdef81a1234cd4fed0/${TFP_NIGHTLY_WHEEL}"
+TFP_NIGHTLY_PATH="$ROOT/${TFP_NIGHTLY_WHEEL}"
+if [ ! -f "$TFP_NIGHTLY_PATH" ] && [ -f "/tmp/${TFP_NIGHTLY_WHEEL}" ]; then
+  TFP_NIGHTLY_PATH="/tmp/${TFP_NIGHTLY_WHEEL}"
+fi
+if [ -f "$TFP_NIGHTLY_PATH" ]; then
+  echo "  installing bundled local wheel: $TFP_NIGHTLY_PATH"
+  "$PY" -m pip install --no-deps "$TFP_NIGHTLY_PATH"
+elif ! "$PY" -m pip install --pre --extra-index-url https://pypi.org/simple \
+    "tfp-nightly==${TFP_NIGHTLY_VERSION}"; then
+  echo "  PyPI index failed; downloading wheel directly from files.pythonhosted.org"
+  curl -fL --retry 3 -o "/tmp/${TFP_NIGHTLY_WHEEL}" "$TFP_NIGHTLY_URL"
+  "$PY" -m pip install --no-deps "/tmp/${TFP_NIGHTLY_WHEEL}"
+fi
+"$PY" -m pip install --no-deps "distrax==0.1.7"
+"$PY" -c "import distrax, jax; import tensorflow_probability.substrates.jax as tfp; print('distrax', getattr(distrax, '__version__', 'ok'), 'jax', jax.__version__)"
 
 echo "--- cloning upstream MuscleMimic@47b653d ---"
 if [ ! -d "$ROOT/external/MuscleMimic/.git" ]; then

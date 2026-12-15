@@ -106,11 +106,12 @@
   "stage1_unit_tests": "reports/stage1/stage1_unit_tests.json",
   "cloud_bundle": {
     "path": "runs/stage1_cloud/stage1_cloud_bundle.tar.gz",
-    "size_bytes": 50251311,
-    "size_mib": 47.92,
+    "size_bytes": 57001143,
+    "size_mib": 54.36,
     "stroke50_npz": 50,
     "stroke50_canonical_pass": 49,
     "stroke50_protected_variant_extra": "Stroke50/TVC03/BWA6_knee80",
-    "slow_healthy_unique": 12
+    "slow_healthy_unique": 12,
+    "optional_tfp_nightly_wheel": "tfp_nightly-0.26.0.dev20261029-py2.py3-none-any.whl"
   }
 }

@@ -24,6 +24,10 @@ cp -a scripts/. "$STAGE/scripts/"
 find "$STAGE/scripts" -type d -name __pycache__ -prune -exec rm -rf {} +
 cp -a configs/. "$STAGE/configs/"
 cp -a patches/. "$STAGE/patches/"
+# Optional fallback wheel for distrax's prerelease-only tfp-nightly dependency.
+for whl in "$ROOT"/runs/stage1_cloud/tfp_nightly-*.whl; do
+  [ -f "$whl" ] && cp -a "$whl" "$STAGE/"
+done
 
 export STAGE_ROOT="$STAGE" ROOT_DIR="$ROOT"
 PY="${PY:-python3}"
