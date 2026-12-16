@@ -70,10 +70,11 @@ if [ ! -d "$ROOT/external/MuscleMimic/.git" ]; then
 fi
 git -C "$ROOT/external/MuscleMimic" checkout 47b653db2bce25de834360d2ee6b2dd88142bd78
 
-echo "--- applying patches/0002 and patches/0003 ---"
+echo "--- applying patches/0002, 0003 and 0004 ---"
 for patch in \
   "$ROOT/patches/0002-obs-local-root-xy-yaw-feedback.patch" \
-  "$ROOT/patches/0003-adaptive-sampling-topk-clamp.patch"; do
+  "$ROOT/patches/0003-adaptive-sampling-topk-clamp.patch" \
+  "$ROOT/patches/0004-ppo-squashed-gaussian-action-dist.patch"; do
   if (cd "$ROOT/external/MuscleMimic" && git apply --reverse --check "$patch" >/dev/null 2>&1); then
     echo "  already applied: $(basename "$patch")"
   else

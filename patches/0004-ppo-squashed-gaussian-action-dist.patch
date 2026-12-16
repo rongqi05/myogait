@@ -1,0 +1,223 @@
+diff --git a/musclemimic/algorithms/common/squashed_normal.py b/musclemimic/algorithms/common/squashed_normal.py
+new file mode 100644
+index 0000000..dbbc1c1
+--- /dev/null
++++ b/musclemimic/algorithms/common/squashed_normal.py
+@@ -0,0 +1,127 @@
++"""Squashed Gaussian distribution with actions in the open interval (0, 1).
++
++Used by the optional ``action_distribution="squashed_normal"`` PPO branch.  A
++latent sample ``u ~ N(mu, diag(sigma^2))`` is squashed with
++
++    a = (tanh(u) + 1) / 2  in (0, 1)
++
++so every muscle command naturally lies in the physiological [0, 1] activation
++range (and inside the MyoFullBody ``ctrlrange=[-1, 1]`` without clipping).
++
++The change-of-variables log-density is computed with a numerically stable
++identity that never evaluates ``log(1 - tanh(u)^2)``:
++
++    log |da/du| = log 2 - softplus(2u) - softplus(-2u)
++
++which stays finite for arbitrarily large ``|u|``.  When recovering ``u`` from a
++stored action during ``log_prob``, ``2a - 1`` is first clamped to
++``[-1 + 1e-6, 1 - 1e-6]`` before ``atanh`` so exact boundary values cannot
++produce ``inf``/``nan``.
++"""
++
++from __future__ import annotations
++
++import math
++
++import jax
++import jax.numpy as jnp
++
++_ATANH_CLAMP = 1.0 - 1e-6
++
++
++@jax.tree_util.register_pytree_node_class
++class SquashedNormal01:
++    """Diagonal Gaussian on an unconstrained latent mapped to (0, 1)."""
++
++    def __init__(self, loc: jnp.ndarray, scale: jnp.ndarray,
++                 log_std_min: float | None = None,
++                 log_std_max: float | None = None):
++        self.loc = loc
++        self.scale = jnp.broadcast_to(scale, jnp.shape(loc))
++        self.log_std_min = log_std_min
++        self.log_std_max = log_std_max
++        # Diagnostic aliases in the latent (pre-squash) space.
++        self.base_mean = loc
++        self.base_stddev = self.scale
++
++    # -- pytree ---------------------------------------------------------
++    def tree_flatten(self):
++        children = (self.loc, self.scale)
++        aux = (self.log_std_min, self.log_std_max)
++        return children, aux
++
++    @classmethod
++    def tree_unflatten(cls, aux, children):
++        loc, scale = children
++        return cls(loc, scale, *aux)
++
++    @property
++    def batch_shape(self):
++        return jnp.shape(self.loc)[:-1]
++
++    @property
++    def event_shape(self):
++        return jnp.shape(self.loc)[-1:]
++
++    @staticmethod
++    def squash(u):
++        return 0.5 * (jnp.tanh(u) + 1.0)
++
++    @staticmethod
++    def unsquash(a):
++        t = jnp.clip(2.0 * a - 1.0, -_ATANH_CLAMP, _ATANH_CLAMP)
++        return jnp.arctanh(t)
++
++    @staticmethod
++    def log_det(u):
++        """log |da/du|, stable for large |u|."""
++        return math.log(2.0) - jax.nn.softplus(2.0 * u) - jax.nn.softplus(-2.0 * u)
++
++    # -- distrax-compatible interface -----------------------------------
++    def mode(self):
++        return self.squash(self.loc)
++
++    def mean(self):
++        # Squash is monotone: the squashed latent mean is the deterministic
++        # action; the exact distribution mean has no closed form.
++        return self.squash(self.loc)
++
++    def stddev(self):
++        # Diagnostics use the latent std (exact latent scale).  Action-space
++        # statistics are reported by evaluation via sampled actions.
++        return self.scale
++
++    def sample(self, seed=None):
++        eps = jax.random.normal(seed, shape=jnp.shape(self.loc), dtype=self.loc.dtype)
++        u = self.loc + self.scale * eps
++        return self.squash(u)
++
++    def sample_with_noise_scale(self, seed, noise_scale):
++        """Sample with exploration noise scaled in the latent space.
++
++        ``u = mu + noise_scale * sigma * eps`` then ``a = (tanh(u) + 1) / 2``.
++        ``noise_scale=0`` returns the deterministic mode.
++        """
++        eps = jax.random.normal(seed, shape=jnp.shape(self.loc), dtype=self.loc.dtype)
++        u = self.loc + float(noise_scale) * self.scale * eps
++        return self.squash(u)
++
++    def log_prob(self, value):
++        u = self.unsquash(value)
++        z = (u - self.loc) / self.scale
++        log_gauss = (
++            -0.5 * jnp.sum(z * z + math.log(2.0 * math.pi), axis=-1)
++            - jnp.sum(jnp.log(self.scale), axis=-1)
++        )
++        log_jac = jnp.sum(self.log_det(u), axis=-1)
++        return log_gauss - log_jac
++
++    def entropy(self):
++        """Numerically stable base-Gaussian entropy proxy (per batch item).
++
++        The exact squashed entropy has no closed form.  PPO runs with
++        ``ent_coef=0.0`` so this quantity is logging-only; the base Gaussian
++        entropy is finite and smooth, unlike a naive Jacobian expectation at
++        large |u|.
++        """
++        return jnp.sum(jnp.log(self.scale) + 0.5 * math.log(2.0 * math.pi * math.e), axis=-1)
+diff --git a/musclemimic/algorithms/common/networks.py b/musclemimic/algorithms/common/networks.py
+index 5e5fce0..6bc5f08 100644
+--- a/musclemimic/algorithms/common/networks.py
++++ b/musclemimic/algorithms/common/networks.py
+@@ -6,6 +6,8 @@ from flax.linen.initializers import constant, orthogonal
+ from typing import Sequence
+ import distrax
+ 
++from musclemimic.algorithms.common.squashed_normal import SquashedNormal01
++
+ 
+ def get_activation_fn(name: str):
+     """ Get activation function by name from the flax.linen module."""
+@@ -180,6 +182,11 @@ class ActorCritic(nn.Module):
+     use_residual: bool = False
+     residual_type: str = "gated"
+     residual_gate_init: float = -2.0
++    # Action distribution options: "normal" (default, upstream behaviour) or
++    # "squashed_normal" (latent Gaussian squashed to muscle activations in (0, 1)).
++    action_distribution: str = "normal"
++    squashed_log_std_min: float = -3.0
++    squashed_log_std_max: float = 0.5
+ 
+     def setup(self):
+         self.activation_fn = get_activation_fn(self.activation)
+@@ -219,7 +226,18 @@ class ActorCritic(nn.Module):
+         if not self.learnable_std:
+             actor_logtstd = jax.lax.stop_gradient(actor_logtstd)
+ 
+-        pi = distrax.MultivariateNormalDiag(actor_mean, jnp.exp(actor_logtstd))
++        if self.action_distribution == "squashed_normal":
++            log_std = jnp.clip(actor_logtstd, self.squashed_log_std_min, self.squashed_log_std_max)
++            pi = SquashedNormal01(
++                actor_mean,
++                jnp.exp(log_std),
++                log_std_min=self.squashed_log_std_min,
++                log_std_max=self.squashed_log_std_max,
++            )
++        elif self.action_distribution == "normal":
++            pi = distrax.MultivariateNormalDiag(actor_mean, jnp.exp(actor_logtstd))
++        else:
++            raise ValueError(f"Unknown action_distribution: {self.action_distribution!r}")
+ 
+         # build critic
+         critic_x = x if self.critic_obs_ind is None else x[..., self.critic_obs_ind]
+diff --git a/musclemimic/algorithms/ppo/ppo.py b/musclemimic/algorithms/ppo/ppo.py
+index 6a32a84..cf20e64 100644
+--- a/musclemimic/algorithms/ppo/ppo.py
++++ b/musclemimic/algorithms/ppo/ppo.py
+@@ -147,6 +147,14 @@ class PPOJax(JaxRLAlgorithmBase):
+         residual_type = exp.get("residual_type", "gated")
+         residual_gate_init = exp.get("residual_gate_init", -2.0)
+ 
++        # Optional action distribution: "normal" keeps upstream behaviour, while
++        # "squashed_normal" maps a latent Gaussian to muscle activations in (0, 1).
++        action_distribution = exp.get("action_distribution", "normal")
++        squashed_log_std_min = float(exp.get("squashed_log_std_min", -3.0))
++        squashed_log_std_max = float(exp.get("squashed_log_std_max", 0.5))
++        if action_distribution == "squashed_normal" and use_moe:
++            raise ValueError("action_distribution='squashed_normal' is not supported with use_moe=true")
++
+         if use_moe:
+             moe_config = exp.get("moe_config", {})
+             return SoftMoEActorCritic(
+@@ -180,6 +188,9 @@ class PPOJax(JaxRLAlgorithmBase):
+                 use_residual=use_residual,
+                 residual_type=residual_type,
+                 residual_gate_init=residual_gate_init,
++                action_distribution=action_distribution,
++                squashed_log_std_min=squashed_log_std_min,
++                squashed_log_std_max=squashed_log_std_max,
+             )
+ 
+     @classmethod
+--- a/fullbody/conf_fullbody.yaml
++++ b/fullbody/conf_fullbody.yaml
+@@ -135,6 +135,13 @@
+     ns_steps: 5
+     adaptive: false
+ 
++  # Action distribution (optional, default keeps upstream behaviour).
++  # "squashed_normal": a = (tanh(u) + 1) / 2 with u ~ N(mu, sigma^2) so muscle
++  # commands naturally lie in (0, 1); latent sigma is clamped to the bounds below.
++  action_distribution: "normal"
++  squashed_log_std_min: -3.0
++  squashed_log_std_max: 0.5
++
+   # PPO-specific hyperparameters
+   ppo_config:
+     num_steps: 20

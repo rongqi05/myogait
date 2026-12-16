@@ -68,7 +68,8 @@ REASONS = (
 def make_policy_fn(agent_conf, deterministic: bool, noise_scale: float = 1.0):
     """Policy callable.
 
-    ``noise_scale`` scales the exploration standard deviation:
+    For the upstream Gaussian distribution, ``noise_scale`` scales the
+    exploration standard deviation in action space:
 
         u_t = mu(s_t) + noise_scale * sigma(s_t) * eps_t
 
@@ -77,6 +78,15 @@ def make_policy_fn(agent_conf, deterministic: bool, noise_scale: float = 1.0):
     behaviour the arms rely on needs the full exploration noise to keep the
     stance foot loaded (e.g. because ``clip(u, -1, 1)`` is what re-centres the
     action when the distribution is outside the control range).
+
+    For ``SquashedNormal01`` the noise is applied in the *latent* space before
+    the squash map, matching the training distribution:
+
+        a_t = (tanh(mu(s_t) + noise_scale * sigma(s_t) * eps_t) + 1) / 2
+
+    and the deterministic policy calls ``pi.mode()``.  Adding Gaussian noise
+    after the squash would be wrong (it would leave the training distribution
+    and could exceed (0, 1)).
     """
     def _act(ts, obs, rng):
         obs_b = jnp.atleast_2d(obs)
@@ -84,7 +94,12 @@ def make_policy_fn(agent_conf, deterministic: bool, noise_scale: float = 1.0):
             {"params": ts.params, "run_stats": ts.run_stats}, obs_b, mutable=["run_stats"]
         )
         pi, _ = y
-        if noise_scale == 1.0 or deterministic:
+        if hasattr(pi, "sample_with_noise_scale"):
+            if deterministic:
+                a = pi.mode()
+            else:
+                a = pi.sample_with_noise_scale(rng, float(noise_scale))
+        elif noise_scale == 1.0 or deterministic:
             a = pi.mode() if deterministic else pi.sample(seed=rng)
         else:
             noise = jax.random.normal(rng, shape=pi.mean().shape, dtype=pi.mean().dtype)
@@ -242,6 +257,7 @@ def rollout(
     f0_right_lower: float = 1.0,
     noise_scale: float = 1.0,
     residual_head: str | None = None,
+    min_speed: float = MIN_FORWARD_SPEED,
 ) -> dict:
     deterministic = mode == "deterministic"
     t_build = time.time()
@@ -687,6 +703,19 @@ def rollout(
     # definition) can never fire, because that mean is ~0.85.
     ctrl_matrix = np.stack([np.asarray(s["ctrl"], float) for s in steps]) if steps else np.zeros((0, 1))
     sat_frac = float((np.abs(ctrl_matrix) > 0.99).mean()) if steps else 0.0
+    # Per-actuator boundary statistics on the physiological muscle interval [0, 1].
+    if steps:
+        ctrl_lower = ctrl_matrix <= 0.01
+        ctrl_upper = ctrl_matrix >= 0.99
+        muscle_lower_bound_fraction = float(ctrl_lower.mean())
+        muscle_upper_bound_fraction = float(ctrl_upper.mean())
+        muscle_boundary_fraction = float((ctrl_lower | ctrl_upper).mean())
+        ctrl_out_of_01_fraction = float(((ctrl_matrix < 0.0) | (ctrl_matrix > 1.0)).mean())
+    else:
+        muscle_lower_bound_fraction = 0.0
+        muscle_upper_bound_fraction = 0.0
+        muscle_boundary_fraction = 0.0
+        ctrl_out_of_01_fraction = 0.0
 
     qfrc_applied_max = max((s["qfrc_applied_max"] for s in steps), default=0.0)
     xfrc_applied_max = max((s["xfrc_applied_max"] for s in steps), default=0.0)
@@ -701,13 +730,14 @@ def rollout(
         float(np.max([np.linalg.norm(s["root_pos"][:2] - s["ref_qpos"][:2]) for s in steps])) if steps else 0.0
     )
 
+    speed_key = "avg_forward_speed_ge_0.6" if float(min_speed) == 0.6 else f"avg_forward_speed_ge_{float(min_speed):g}"
     criteria = {
         "duration_ge_target": bool(duration >= seconds - 1e-9),
         "no_physical_fall": not (height_min < FALL_HEIGHT or max(tilt_max_pelvis, tilt_max_torso) > FALL_TILT_DEG),
         "no_numeric_anomaly": not numeric_anomaly,
         "no_reset_or_state_override": not reset_override,
         "reference_not_ended": not clip_end,
-        "avg_forward_speed_ge_0.6": bool(avg_forward_speed >= MIN_FORWARD_SPEED),
+        speed_key: bool(avg_forward_speed >= min_speed),
         "max_lateral_le_0.35": bool(lateral_dev <= MAX_LATERAL_OFFSET),
         "max_tilt_le_45": bool(max(tilt_max_pelvis, tilt_max_torso) <= MAX_TILT_DEG),
     }
@@ -809,6 +839,11 @@ def rollout(
         "min_root_height": height_min,
         "mean_ctrl_abs": float(ctrl_abs.mean()) if len(ctrl_abs) else 0.0,
         "ctrl_saturation_fraction": sat_frac,
+        "muscle_lower_bound_fraction": muscle_lower_bound_fraction,
+        "muscle_upper_bound_fraction": muscle_upper_bound_fraction,
+        "muscle_boundary_fraction": muscle_boundary_fraction,
+        "ctrl_out_of_01_fraction": ctrl_out_of_01_fraction,
+        "min_speed_threshold": float(min_speed),
         "mean_activation": act_mean,
         "mean_abs_activation": act_abs_mean,
         "foot_slip_distance": slip,
@@ -929,6 +964,12 @@ def main() -> int:
         help="multiply the policy's exploration std by this factor: "
              "u = mu + noise_scale * sigma * eps (0.0 == deterministic mean, 1.0 == PPO sampling)",
     )
+    ap.add_argument(
+        "--min_speed",
+        type=float,
+        default=MIN_FORWARD_SPEED,
+        help="minimum average forward speed (m/s) for the success criterion (default 0.6)",
+    )
     ap.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
     ap.add_argument(
         "--protocol",
@@ -1035,6 +1076,7 @@ def main() -> int:
             f0_right_lower=args.f0_right_lower,
             noise_scale=args.noise_scale,
             residual_head=args.residual_head,
+            min_speed=args.min_speed,
         )
         results.append(r)
         print(
@@ -1067,6 +1109,11 @@ def main() -> int:
         "traj_len",
         "foot_contact_onsets",
         "n_foot_contact_onsets_total",
+        "ctrl_saturation_fraction",
+        "muscle_lower_bound_fraction",
+        "muscle_upper_bound_fraction",
+        "muscle_boundary_fraction",
+        "ctrl_out_of_01_fraction",
         "clip_completed_without_failure",
         "walking_window_s",
         "double_support_fraction_walking",
