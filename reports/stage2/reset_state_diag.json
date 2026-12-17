@@ -1,0 +1,102 @@
+{
+  "checkpoint": "artifacts/checkpoints/checkpoint_12500",
+  "motion_path": "CMU/120/120_19_straight",
+  "steps_checked": [
+    0,
+    50
+  ],
+  "checks": [
+    {
+      "start_step_requested": 0,
+      "ref_start_step_after_reset": 0,
+      "traj_no": 0,
+      "traj_len": 1144,
+      "reset_count": 1,
+      "obs_shape": [
+        2418
+      ],
+      "obs_finite": true,
+      "reset_act_all_zero": true,
+      "reset_act_abs_max": 0.0,
+      "reset_act_nonzero_count": 0,
+      "reset_act_len": 354,
+      "reset_qvel_finite": true,
+      "reset_qvel_norm": 2.001948584950308,
+      "reset_vs_ref_qvel_max_abs_diff": 0.0,
+      "reset_vs_ref_qvel_l2_diff": 0.0,
+      "reset_qpos_vs_ref_qpos_max_abs_diff": 2.6836440563201904,
+      "nq": 89,
+      "nv": 88,
+      "delta_t": 0.01,
+      "reference_qvel": {
+        "qvel_shape": [
+          1144,
+          88
+        ],
+        "all_finite": true,
+        "nan_count": 0,
+        "inf_count": 0,
+        "global_step_max_abs_diff_median": 0.09488407522439957,
+        "boundary_prev_to_start_max_abs_diff": null,
+        "boundary_jump_ratio_vs_median": null,
+        "first5_consecutive_max_abs_diff": 0.11663281917572021,
+        "first5_jump_ratio_vs_median": 1.2292138475279983,
+        "first5_frame_max_abs_qvel": 1.3968005180358887,
+        "first5_frame_norms": [
+          2.001948584950308,
+          2.0295437623427963,
+          2.1008339203696087,
+          2.1848143739979693,
+          2.2746761601229935
+        ],
+        "boundary_suspicious": false
+      }
+    },
+    {
+      "start_step_requested": 50,
+      "ref_start_step_after_reset": 50,
+      "traj_no": 0,
+      "traj_len": 1144,
+      "reset_count": 1,
+      "obs_shape": [
+        2418
+      ],
+      "obs_finite": true,
+      "reset_act_all_zero": true,
+      "reset_act_abs_max": 0.0,
+      "reset_act_nonzero_count": 0,
+      "reset_act_len": 354,
+      "reset_qvel_finite": true,
+      "reset_qvel_norm": 2.7851210517468714,
+      "reset_vs_ref_qvel_max_abs_diff": 0.0,
+      "reset_vs_ref_qvel_l2_diff": 0.0,
+      "reset_qpos_vs_ref_qpos_max_abs_diff": 2.6334471702575684,
+      "nq": 89,
+      "nv": 88,
+      "delta_t": 0.01,
+      "reference_qvel": {
+        "qvel_shape": [
+          1144,
+          88
+        ],
+        "all_finite": true,
+        "nan_count": 0,
+        "inf_count": 0,
+        "global_step_max_abs_diff_median": 0.09488407522439957,
+        "boundary_prev_to_start_max_abs_diff": 0.08417022228240967,
+        "boundary_jump_ratio_vs_median": 0.887084814636684,
+        "first5_consecutive_max_abs_diff": 0.11663281917572021,
+        "first5_jump_ratio_vs_median": 1.2292138475279983,
+        "first5_frame_max_abs_qvel": 1.3968005180358887,
+        "first5_frame_norms": [
+          2.001948584950308,
+          2.0295437623427963,
+          2.1008339203696087,
+          2.1848143739979693,
+          2.2746761601229935
+        ],
+        "boundary_suspicious": false
+      }
+    }
+  ]
+}

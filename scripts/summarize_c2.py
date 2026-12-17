@@ -130,7 +130,8 @@ def arm_stats(directory: str, knee_adr: int = 66, battery: float = 8.0) -> dict 
         # the whole battery (long reference) without a physical fall / anomaly /
         # state override.  Anything else (including the strict lateral-speed
         # criteria) is reported separately and does not change completion.
-        survived = (m["reason"] == "clip_end") or (dur >= battery - 0.1)
+        clip_end_success = m["reason"] in ("clip_end", "clip_end_success")
+        survived = clip_end_success or (dur >= battery - 0.1)
         completed = bool(survived and crit.get("no_physical_fall", True)
                          and crit.get("no_numeric_anomaly", True)
                          and crit.get("no_reset_or_state_override", True))
@@ -138,7 +139,7 @@ def arm_stats(directory: str, knee_adr: int = 66, battery: float = 8.0) -> dict 
             "seed": m.get("seed"),
             "reason": m["reason"],
             "completed": completed,
-            "clip_end": bool(m["reason"] == "clip_end"),
+            "clip_end": bool(clip_end_success),
             "clean_clip": bool(m.get("clip_completed_without_failure", False)),
             "duration_s": dur,
             "forward_distance": float(m.get("forward_distance", float("nan"))),

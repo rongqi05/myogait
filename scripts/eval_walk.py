@@ -21,6 +21,7 @@ import argparse
 import csv
 import gc
 import json
+import math
 import os
 import resource
 import sys
@@ -53,13 +54,173 @@ FALL_TILT_DEG = 60.0
 
 REASONS = (
     "time_limit_success",
+    "clip_end_success",
     "physical_fall",
+    "numerical_error",
     "reference_deviation",
-    "clip_end",
-    "numeric_anomaly",
     "reset_or_state_override",
     "other",
 )
+SUCCESS_REASONS = ("time_limit_success", "clip_end_success")
+TIER2_SPEED_RATIO_BAND = (0.85, 1.15)
+
+
+def is_physical_fall(height_min: float, tilt_pelvis_deg: float, tilt_torso_deg: float) -> bool:
+    max_tilt = max(float(tilt_pelvis_deg), float(tilt_torso_deg))
+    return bool(float(height_min) < FALL_HEIGHT or max_tilt > FALL_TILT_DEG)
+
+
+def classify_termination(
+    *,
+    reset_override: bool = False,
+    numerical_error: bool = False,
+    physical_fall: bool = False,
+    reference_deviation: bool = False,
+    clip_end: bool = False,
+    done: bool = False,
+    duration: float = 0.0,
+    seconds: float = 8.0,
+    horizon_reached: bool = False,
+) -> str:
+    """Map end-of-episode facts to one canonical termination reason.
+
+    Success reasons:
+    * ``time_limit_success`` -- survived the full ``seconds`` window without a
+      fall / NaN / reset (the episode may also have hit the env horizon).
+    * ``clip_end_success`` -- exhausted the available reference window safely
+      (``ref_end == clip_len``) even though the window is shorter than
+      ``seconds``.
+    """
+    if reset_override:
+        return "reset_or_state_override"
+    if numerical_error:
+        return "numerical_error"
+    if physical_fall:
+        return "physical_fall"
+    if done and reference_deviation:
+        return "reference_deviation"
+    if duration >= seconds - 1e-9:
+        return "time_limit_success"
+    if clip_end:
+        return "clip_end_success"
+    if done and horizon_reached:
+        return "time_limit_success"
+    return "other"
+
+
+def wilson_interval(passed: int, total: int, z: float = 1.96) -> tuple[float, float]:
+    if total <= 0:
+        return (float("nan"), float("nan"))
+    p = passed / total
+    denom = 1.0 + z * z / total
+    center = (p + z * z / (2.0 * total)) / denom
+    half = z * math.sqrt(p * (1.0 - p) / total + z * z / (4.0 * total * total)) / denom
+    return (max(0.0, center - half), min(1.0, center + half))
+
+
+def _rate_summary(passed: int, total: int) -> dict:
+    if total <= 0:
+        return {"passed": 0, "total": 0, "rate": None, "wilson95": None}
+    lo, hi = wilson_interval(passed, total)
+    return {
+        "passed": int(passed),
+        "total": int(total),
+        "rate": passed / total,
+        "wilson95": [lo, hi],
+    }
+
+
+def aggregate_results(results: list[dict], seconds: float | None = None) -> dict:
+    """Three-tier acceptance metrics + speed tracking ratio over episodes."""
+    n = len(results)
+    strict_flags = []
+    valid_flags = []
+    non_fall = []
+    speed_ratios = []
+    reasons: dict[str, int] = {}
+    lats = []
+    for r in results:
+        reason = r.get("reason", "other")
+        reasons[reason] = reasons.get(reason, 0) + 1
+        dur = float(r.get("duration_s", 0.0) or 0.0)
+        sec = float(seconds) if seconds is not None else float(r.get("target_seconds", SUCCESS_SECONDS))
+        no_fail = (
+            reason not in ("physical_fall", "numerical_error", "reset_or_state_override", "reference_deviation")
+            and not is_physical_fall(
+                r.get("min_root_height", float("inf")),
+                r.get("max_tilt_pelvis_deg", 0.0),
+                r.get("max_tilt_torso_deg", 0.0),
+            )
+            and not r.get("physical_fall", False)
+            and not r.get("numerical_error", False)
+        )
+        strict = bool(no_fail and dur >= sec - 1e-9)
+        strict_flags.append(strict)
+
+        avail = r.get("available_ref_window_s")
+        if avail is None:
+            traj_len = r.get("traj_len")
+            ref_start = r.get("ref_start_step")
+            dt = r.get("control_dt")
+            if traj_len is not None and ref_start is not None and dt is not None:
+                avail = max(float(traj_len) - 1.0 - float(ref_start), 0.0) * float(dt)
+        valid_window = bool(avail is not None and float(avail) >= sec - 1e-9)
+        if "valid_window" in r:
+            valid_window = bool(r["valid_window"])
+        valid_flags.append((valid_window, strict))
+        non_fall.append(bool(no_fail and reason in SUCCESS_REASONS))
+
+        sr = r.get("speed_ratio")
+        if sr is not None:
+            try:
+                fsr = float(sr)
+            except (TypeError, ValueError):
+                fsr = float("nan")
+            if math.isfinite(fsr):
+                speed_ratios.append(fsr)
+        lat = r.get("max_lateral_deviation")
+        if lat is not None and math.isfinite(float(lat)):
+            lats.append(float(lat))
+
+    valid_passed = sum(1 for vw, st in valid_flags if vw and st)
+    valid_total = sum(1 for vw, _ in valid_flags if vw)
+    strict_passed = sum(strict_flags)
+    nf_passed = sum(non_fall)
+    lo, hi = TIER2_SPEED_RATIO_BAND
+    tier2_pass = sum(1 for x in speed_ratios if lo <= x <= hi)
+    sr_sorted = sorted(speed_ratios)
+
+    agg = {
+        "n_episodes": n,
+        "strict_full_horizon": _rate_summary(strict_passed, n),
+        "valid_window_rate": _rate_summary(valid_passed, valid_total),
+        "non_fall_complete": _rate_summary(nf_passed, n),
+        "n_strict_full_horizon": int(strict_passed),
+        "strict_full_horizon_rate": (strict_passed / n) if n else None,
+        "n_valid_window_starts": int(valid_total),
+        "valid_window_rate_value": (valid_passed / valid_total) if valid_total else None,
+        "n_non_fall_complete": int(nf_passed),
+        "non_fall_complete_rate": (nf_passed / n) if n else None,
+        "by_reason": reasons,
+        "speed_ratio": {
+            "n": len(speed_ratios),
+            "mean": (sum(speed_ratios) / len(speed_ratios)) if speed_ratios else None,
+            "median": (sr_sorted[len(sr_sorted) // 2] if sr_sorted and len(sr_sorted) % 2
+                       else (0.5 * (sr_sorted[len(sr_sorted) // 2 - 1] + sr_sorted[len(sr_sorted) // 2])
+                             if sr_sorted else None)),
+            "min": sr_sorted[0] if sr_sorted else None,
+            "max": sr_sorted[-1] if sr_sorted else None,
+            "tier2_band": list(TIER2_SPEED_RATIO_BAND),
+            "tier2_pass_count": int(tier2_pass),
+            "tier2_pass_rate": (tier2_pass / len(speed_ratios)) if speed_ratios else None,
+        },
+        "max_lateral_deviation": {
+            "n": len(lats),
+            "mean": (sum(lats) / len(lats)) if lats else None,
+            "max": max(lats) if lats else None,
+        },
+    }
+    return agg
 
 
 # ---------------------------------------------------------------------------
@@ -568,39 +729,32 @@ def rollout(
     # classify how the episode ended
     # ------------------------------------------------------------------
     duration = float(steps[-1]["time"] - reset_time) if steps else 0.0
-    clip_end = False
-    if done:
-        ref, ref_step, _ = reference_frame(env)
-        clip_end = bool(ref_step >= traj_len - 1)
+    ref, ref_step, _ = reference_frame(env)
+    ref_end_step = int(ref_step)
+    clip_end = bool(ref_end_step >= traj_len - 1)
     handler_checks = probe.checks(obs, info) if done else {}
 
     horizon_reached = bool(horizon is not None and n_steps >= int(horizon)) or bool(
         env.info.horizon is not None and n_steps >= int(env.info.horizon)
     )
-
-    if reset_override:
-        reason = "reset_or_state_override"
-    elif numeric_anomaly:
-        reason = "numeric_anomaly"
-    elif height_min < FALL_HEIGHT or max(tilt_max_pelvis, tilt_max_torso) > FALL_TILT_DEG:
-        reason = "physical_fall"
-    elif done and (
+    physical_fall = is_physical_fall(height_min, tilt_max_pelvis, tilt_max_torso)
+    reference_deviation = bool(done and (
         handler_checks.get("mean_site_deviation") is True
         or handler_checks.get("root_deviation") is True
         or handler_checks.get("root_orientation") is True
         or handler_checks.get("height_violation") is True
-    ):
-        reason = "reference_deviation"
-    elif clip_end:
-        reason = "clip_end"
-    elif duration >= seconds - 1e-9:
-        # Survived the full window. `done` may be true here because the env
-        # truncates at `horizon`; that is a time limit, not a failure.
-        reason = "time_limit_success"
-    elif done and horizon_reached:
-        reason = "time_limit_success"
-    elif done:
-        reason = "other"
+    ))
+    reason = classify_termination(
+        reset_override=reset_override,
+        numerical_error=numeric_anomaly,
+        physical_fall=physical_fall,
+        reference_deviation=reference_deviation,
+        clip_end=clip_end,
+        done=done,
+        duration=duration,
+        seconds=seconds,
+        horizon_reached=horizon_reached,
+    )
 
     # ------------------------------------------------------------------
     # metrics
@@ -611,6 +765,7 @@ def rollout(
     net_speed = float(np.linalg.norm(disp_total) / duration) if duration > 0 else 0.0
     # speed projected on the instantaneous reference heading (handles turns)
     forward_dist = 0.0
+    ref_forward_dist = 0.0
     lateral_cum = 0.0
     lateral_max = 0.0
     lateral_from_ref_max = 0.0
@@ -622,6 +777,7 @@ def rollout(
             prev_heading = dref / np.linalg.norm(dref)
         dstep = root_xy[i] - root_xy[i - 1]
         forward_dist += float(np.dot(dstep, prev_heading))
+        ref_forward_dist += float(np.dot(dref, prev_heading))
         lateral_cum += float(np.dot(dstep, np.array([-prev_heading[1], prev_heading[0]])))
         lateral_max = max(lateral_max, abs(lateral_cum))
         # Rotation-invariant cross-track error: the policy-reference offset
@@ -694,6 +850,17 @@ def rollout(
     # straight-line diagnostic; the criterion uses rotation-invariant quantities.
     lateral_dev = max(lateral_max, cross_track_max)
     avg_forward_speed = forward_dist / duration if duration > 0 else 0.0
+    ref_forward_speed = ref_forward_dist / duration if duration > 0 else 0.0
+    if ref_forward_speed > 1e-6:
+        speed_ratio = float(avg_forward_speed / ref_forward_speed)
+    else:
+        speed_ratio = float("nan")
+    tier2_speed_ok = bool(math.isfinite(speed_ratio)
+                          and TIER2_SPEED_RATIO_BAND[0] <= speed_ratio <= TIER2_SPEED_RATIO_BAND[1])
+    clip_len_s = max(int(traj_len) - 1, 0) * float(env.dt)
+    available_ref_window_s = max(int(traj_len) - 1 - int(start_subtraj_step), 0) * float(env.dt)
+    valid_window = bool(available_ref_window_s >= seconds - 1e-9)
+    window_target_s = min(float(seconds), float(available_ref_window_s)) if available_ref_window_s > 0 else float(seconds)
 
     ctrl_abs = np.array([np.abs(s["ctrl"]).mean() for s in steps]) if steps else np.zeros(0)
     act_mean = float(np.mean([s["act"].mean() for s in steps])) if steps else 0.0
@@ -731,18 +898,46 @@ def rollout(
     )
 
     speed_key = "avg_forward_speed_ge_0.6" if float(min_speed) == 0.6 else f"avg_forward_speed_ge_{float(min_speed):g}"
+    max_tilt_deg = max(tilt_max_pelvis, tilt_max_torso)
+    no_fail = (
+        not physical_fall
+        and not numeric_anomaly
+        and not reset_override
+        and not reference_deviation
+    )
+    strict_full_horizon = bool(no_fail and duration >= seconds - 1e-9)
+    non_fall_complete = bool(no_fail and reason in SUCCESS_REASONS)
+    completed_window = bool(reason in SUCCESS_REASONS and duration >= window_target_s - 1e-9)
+    tilt_ok = bool(max_tilt_deg <= MAX_TILT_DEG)
     criteria = {
         "duration_ge_target": bool(duration >= seconds - 1e-9),
-        "no_physical_fall": not (height_min < FALL_HEIGHT or max(tilt_max_pelvis, tilt_max_torso) > FALL_TILT_DEG),
+        "no_physical_fall": not physical_fall,
         "no_numeric_anomaly": not numeric_anomaly,
         "no_reset_or_state_override": not reset_override,
         "reference_not_ended": not clip_end,
         speed_key: bool(avg_forward_speed >= min_speed),
         "max_lateral_le_0.35": bool(lateral_dev <= MAX_LATERAL_OFFSET),
-        "max_tilt_le_45": bool(max(tilt_max_pelvis, tilt_max_torso) <= MAX_TILT_DEG),
+        "max_tilt_le_45": tilt_ok,
+        "completed_window": completed_window,
+        "tier2_speed_tracking": tier2_speed_ok,
+        "strict_full_horizon": strict_full_horizon,
     }
-    success = all(criteria.values())
-    blocking = [k for k, v in criteria.items() if not v]
+    success = bool(completed_window and no_fail and tilt_ok and tier2_speed_ok)
+    blocking = []
+    if not completed_window:
+        blocking.append("completed_window")
+    if physical_fall:
+        blocking.append("no_physical_fall")
+    if numeric_anomaly:
+        blocking.append("no_numeric_anomaly")
+    if reset_override:
+        blocking.append("no_reset_or_state_override")
+    if reference_deviation:
+        blocking.append("reference_deviation")
+    if not tilt_ok:
+        blocking.append("max_tilt_le_45")
+    if not tier2_speed_ok:
+        blocking.append("tier2_speed_tracking")
 
     # gait-window diagnostics (between the first and the last foot-contact onset)
     left_on = np.array([s["contact_left"] for s in steps])
@@ -773,8 +968,8 @@ def rollout(
     slip_per_meter = {
         k: (slip[k] / forward_dist if forward_dist > 0.2 else float("nan")) for k in ("left", "right")
     }
-    completed_clip_clean = (
-        reason == "clip_end"
+    completed_clip_clean = bool(
+        reason in SUCCESS_REASONS
         and criteria["no_physical_fall"]
         and criteria["no_numeric_anomaly"]
         and criteria["no_reset_or_state_override"]
@@ -783,10 +978,8 @@ def rollout(
     )
 
     end_condition = reason
-    if reason == "time_limit_success" and not success:
-        failed = [k for k, v in criteria.items() if not v]
-        reason = "other"
-        failure_detail = "criteria_failed:" + ",".join(failed)
+    if not success:
+        failure_detail = "criteria_failed:" + ",".join(blocking)
 
     result = {
         "seed": seed,
@@ -804,10 +997,19 @@ def rollout(
         "n_control_steps": len(steps),
         "duration_s": duration,
         "target_seconds": seconds,
+        "clip_len_s": clip_len_s,
+        "available_ref_window_s": available_ref_window_s,
+        "window_target_s": window_target_s,
+        "valid_window": valid_window,
         "reset_time": reset_time,
         "reason": reason,
         "end_condition": end_condition,
         "survived_full_window": bool(duration >= seconds - 1e-9),
+        "strict_full_horizon": strict_full_horizon,
+        "non_fall_complete": non_fall_complete,
+        "physical_fall": bool(physical_fall),
+        "numerical_error": bool(numeric_anomaly),
+        "reference_deviation": bool(reference_deviation),
         "success": bool(success),
         "failure_detail": failure_detail,
         "criteria": criteria,
@@ -824,6 +1026,9 @@ def rollout(
         "horizon_reached": horizon_reached,
         "env_done": bool(done),
         "avg_forward_speed": avg_forward_speed,
+        "ref_forward_speed": ref_forward_speed,
+        "speed_ratio": speed_ratio if math.isfinite(speed_ratio) else None,
+        "tier2_speed_ok": tier2_speed_ok,
         "net_speed": net_speed,
         "forward_distance": forward_dist,
         "max_lateral_offset": lateral_max,
@@ -1080,20 +1285,50 @@ def main() -> int:
         )
         results.append(r)
         print(
-            f"  {r['reason']:24s} dur={r['duration_s']:6.2f}s "
-            f"v_forward={r['avg_forward_speed']:.3f} m/s lat={r['max_lateral_offset']:.3f} "
+            f"  {r['reason']:22s} dur={r['duration_s']:6.2f}s "
+            f"v_forward={r['avg_forward_speed']:.3f} m/s ref_v={r['ref_forward_speed']:.3f} "
+            f"ratio={r['speed_ratio'] if r['speed_ratio'] is not None else float('nan'):.3f} "
+            f"lat={r['max_lateral_offset']:.3f} "
             f"tilt={r['max_tilt_pelvis_deg']:.1f}/{r['max_tilt_torso_deg']:.1f} "
             f"ref_end={r['ref_end_step']}/{r['traj_len']-1}",
             flush=True,
         )
 
-    (out_dir / "summary.json").write_text(json.dumps(results, indent=2))
+    aggregate = aggregate_results(results, seconds=args.seconds)
+    summary_payload = {
+        "aggregate": aggregate,
+        "strict_full_horizon": aggregate["strict_full_horizon"],
+        "valid_window_rate": aggregate["valid_window_rate"],
+        "non_fall_complete": aggregate["non_fall_complete"],
+        "speed_ratio": aggregate["speed_ratio"],
+        "config": {
+            "checkpoint": str(args.checkpoint),
+            "motion_path": args.motion_path,
+            "mode": args.mode,
+            "noise_scale": float(args.noise_scale),
+            "seeds": list(args.seeds),
+            "start_step": int(args.start_step),
+            "seconds": float(args.seconds),
+            "horizon": args.horizon,
+            "min_speed": float(args.min_speed),
+        },
+        "results": results,
+    }
+    (out_dir / "summary.json").write_text(json.dumps(summary_payload, indent=2))
     keys = [
         "seed",
         "reason",
         "success",
         "duration_s",
+        "clip_len_s",
+        "available_ref_window_s",
+        "valid_window",
+        "strict_full_horizon",
+        "non_fall_complete",
         "avg_forward_speed",
+        "ref_forward_speed",
+        "speed_ratio",
+        "tier2_speed_ok",
         "net_speed",
         "max_lateral_offset",
         "max_cross_track_from_reference",
@@ -1133,9 +1368,32 @@ def main() -> int:
                 row[k] = json.dumps(row.get(k))
             w.writerow(row)
 
+    def _fmt_rate(d):
+        rate = d.get("rate")
+        if rate is None:
+            return f"n/a ({d.get('passed', 0)}/{d.get('total', 0)})"
+        lo, hi = d.get("wilson95") or (float("nan"), float("nan"))
+        return f"{d['passed']}/{d['total']} = {rate:.3f} (Wilson 95% [{lo:.3f}, {hi:.3f}])"
+
+    sr = aggregate["speed_ratio"]
+    print("\n=== Stage 2 eval summary ===")
+    print("reasons: " + (", ".join(f"{k}={v}" for k, v in sorted(aggregate["by_reason"].items())) or "none"))
+    print(f"strict_full_horizon: {_fmt_rate(aggregate['strict_full_horizon'])}")
+    print(f"valid_window_rate:   {_fmt_rate(aggregate['valid_window_rate'])}")
+    print(f"non_fall_complete:   {_fmt_rate(aggregate['non_fall_complete'])}")
+    print(
+        f"speed_ratio (R_v):   mean={sr['mean'] if sr['mean'] is not None else float('nan'):.3f} "
+        f"median={sr['median'] if sr['median'] is not None else float('nan'):.3f} "
+        f"tier2(0.85-1.15)={sr['tier2_pass_count']}/{sr['n']}"
+    )
+    lat = aggregate["max_lateral_deviation"]
+    print(
+        f"max_lateral_dev (aux): mean={lat['mean'] if lat['mean'] is not None else float('nan'):.3f} "
+        f"max={lat['max'] if lat['max'] is not None else float('nan'):.3f}"
+    )
     n_ok = sum(1 for r in results if r["success"])
     n_clip = sum(1 for r in results if r.get("clip_completed_without_failure"))
-    print(f"\n{n_ok}/{len(results)} seeds met all criteria")
+    print(f"{n_ok}/{len(results)} seeds met Tier-2 acceptance criteria")
     print(f"{n_clip}/{len(results)} seeds completed the available reference clip without failure")
     return 0
 

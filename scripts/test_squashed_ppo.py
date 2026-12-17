@@ -444,7 +444,7 @@ def test_local_smoke() -> dict:
                 "ctrl_strictly_open_01": bool((ctrl > 0.0).all() and (ctrl < 1.0).all()) if ctrl.size else False,
                 "all_finite_json": bool(all(
                     np.isfinite(v) for v in [r.get("duration_s", 0.0), r.get("mean_ctrl_abs", 0.0)]
-                ) and r.get("reason") != "numeric_anomaly"),
+                ) and r.get("reason") not in ("numeric_anomaly", "numerical_error")),
             })
         else:
             rec["log_tail"] = logf.read_text(errors="ignore")[-1500:]

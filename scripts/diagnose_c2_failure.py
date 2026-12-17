@@ -118,7 +118,7 @@ def analyse(path: str) -> dict:
     return {
         "seed": meta.get("seed"),
         "reason": meta["reason"],
-        "completed": meta["reason"] == "clip_end" or meta["duration_s"] >= 7.9,
+        "completed": meta["reason"] in ("clip_end", "clip_end_success", "time_limit_success") or meta["duration_s"] >= 7.9,
         "duration_s": float(meta["duration_s"]),
         "forward_distance": float(meta.get("forward_distance", float("nan"))),
         "v_lat_first_left_support": v_lat_first,
