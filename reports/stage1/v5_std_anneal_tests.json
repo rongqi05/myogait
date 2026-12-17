@@ -1,0 +1,357 @@
+{
+  "resume_checkpoint": "/home/zrq/Documents/musclemimic/runs/squashed_ppo_smoke/checkpoints/261217T115925-pid39245-1bf6b7/checkpoint_8",
+  "resume_metadata": {
+    "step": 64,
+    "update_number": 8,
+    "global_timestep": 20480,
+    "target_global_timestep": 20480,
+    "learning_rate": 0.00039999998989515007,
+    "num_envs": 128,
+    "num_steps": 20,
+    "num_minibatches": 8,
+    "update_epochs": 1,
+    "schema_version": "2.2",
+    "algo_version": "PPOJax_v1",
+    "backend": "warp",
+    "env_name": "NormalizeVecReward"
+  },
+  "schedule_math": {
+    "n_updates_50m": 2441,
+    "sigma0": 0.675,
+    "min_ratio": 0.3,
+    "rows": [
+      {
+        "fraction": 0.0,
+        "update_idx": 0,
+        "rho_py": 1.0,
+        "rho_jax": 1.0,
+        "sigma": 0.675,
+        "expected_sigma": 0.675,
+        "abs_err": 0.0
+      },
+      {
+        "fraction": 0.2,
+        "update_idx": 488,
+        "rho_py": 0.9331559480312315,
+        "rho_jax": 0.9331559538841248,
+        "sigma": 0.6298802649210813,
+        "expected_sigma": 0.63,
+        "abs_err": 0.0001197350789187146
+      },
+      {
+        "fraction": 0.4,
+        "update_idx": 976,
+        "rho_py": 0.7581559480312315,
+        "rho_jax": 0.7581559419631958,
+        "sigma": 0.5117552649210814,
+        "expected_sigma": 0.512,
+        "abs_err": 0.0002447350789186453
+      },
+      {
+        "fraction": 0.6,
+        "update_idx": 1464,
+        "rho_py": 0.5418440519687684,
+        "rho_jax": 0.5418440103530884,
+        "sigma": 0.3657447350789187,
+        "expected_sigma": 0.366,
+        "abs_err": 0.0002552649210812996
+      },
+      {
+        "fraction": 0.8,
+        "update_idx": 1952,
+        "rho_py": 0.3668440519687684,
+        "rho_jax": 0.3668440282344818,
+        "sigma": 0.24761973507891868,
+        "expected_sigma": 0.248,
+        "abs_err": 0.0003802649210813136
+      },
+      {
+        "fraction": 1.0,
+        "update_idx": 2440,
+        "rho_py": 0.3,
+        "rho_jax": 0.30000001192092896,
+        "sigma": 0.2025,
+        "expected_sigma": 0.203,
+        "abs_err": 0.0005000000000000004
+      }
+    ],
+    "max_abs_sigma_err": 0.0005000000000000004,
+    "start_equals_one": true,
+    "end_equals_min_ratio": true,
+    "strictly_decreasing": true,
+    "pass": true
+  },
+  "ratio_consistency": {
+    "rho": 0.9181155562400818,
+    "direct_max_abs_new_minus_old_logp": 0.0,
+    "runner_ratio_mean": 0.9999990463256836,
+    "runner_ratio_min": 0.9999980926513672,
+    "runner_ratio_max": 1.0,
+    "runner_ratio_max_abs_err": 1.9073486328125e-06,
+    "wrong_scale_ratio": {
+      "mean": 0.9615991711616516,
+      "min": 0.6748648285865784,
+      "max": 1.3454058170318604,
+      "breaks_ratio": true
+    },
+    "effective_log_std_max_abs_err": 0.0,
+    "eval_path_pi_stddev_expected_rho_times_sigma": [
+      0.7344924807548523,
+      0.7344924807548523,
+      0.7344924807548523,
+      0.7344924807548523,
+      0.7344924807548523,
+      0.7344924807548523,
+      0.7344924807548523,
+      0.7344924807548523
+    ],
+    "eval_path_pi_stddev_actual": [
+      0.7344924211502075,
+      0.7344924211502075,
+      0.7344924211502075,
+      0.7344924211502075,
+      0.7344924211502075,
+      0.7344924211502075,
+      0.7344924211502075,
+      0.7344924211502075
+    ],
+    "eval_path_pi_stddev_max_abs_err": 5.960464477539063e-08,
+    "pass": true
+  },
+  "smoke_arms": {
+    "v5a_control": {
+      "name": "v5a_control",
+      "std_anneal_mode": "none",
+      "returncode": 0,
+      "wall_s": 36.79,
+      "log_path": "/home/zrq/Documents/musclemimic/runs/v5_std_anneal_smoke/v5a_control/train.log",
+      "lr_print": {
+        "first_update_lr": 5e-05,
+        "last_update_lr": 5e-06,
+        "remaining_updates": 4
+      },
+      "checkpoints": [
+        {
+          "path": "/home/zrq/Documents/musclemimic/runs/v5_std_anneal_smoke/v5a_control/checkpoints/261217T120201-pid42724-7710e8/checkpoint_9",
+          "update_number": 9,
+          "global_timestep": 23040,
+          "target_global_timestep": 30720,
+          "learning_rate": 5.0000002374872565e-05,
+          "step": 8
+        },
+        {
+          "path": "/home/zrq/Documents/musclemimic/runs/v5_std_anneal_smoke/v5a_control/checkpoints/261217T120201-pid42724-7710e8/checkpoint_10",
+          "update_number": 10,
+          "global_timestep": 25600,
+          "target_global_timestep": 30720,
+          "learning_rate": 3.499999729683623e-05,
+          "step": 16
+        },
+        {
+          "path": "/home/zrq/Documents/musclemimic/runs/v5_std_anneal_smoke/v5a_control/checkpoints/261217T120201-pid42724-7710e8/checkpoint_11",
+          "update_number": 11,
+          "global_timestep": 28160,
+          "target_global_timestep": 30720,
+          "learning_rate": 1.9999999494757503e-05,
+          "step": 24
+        },
+        {
+          "path": "/home/zrq/Documents/musclemimic/runs/v5_std_anneal_smoke/v5a_control/checkpoints/261217T120201-pid42724-7710e8/checkpoint_12",
+          "update_number": 12,
+          "global_timestep": 30720,
+          "target_global_timestep": 30720,
+          "learning_rate": 4.999999873689376e-06,
+          "step": 32
+        }
+      ],
+      "final_checkpoint": "/home/zrq/Documents/musclemimic/runs/v5_std_anneal_smoke/v5a_control/checkpoints/261217T120201-pid42724-7710e8/checkpoint_12",
+      "final_metadata": {
+        "step": 32,
+        "update_number": 12,
+        "global_timestep": 30720,
+        "target_global_timestep": 30720,
+        "learning_rate": 4.999999873689376e-06,
+        "num_envs": 128,
+        "num_steps": 20,
+        "num_minibatches": 8,
+        "update_epochs": 1,
+        "schema_version": "2.2",
+        "algo_version": "PPOJax_v1",
+        "backend": "warp",
+        "env_name": "NormalizeVecReward"
+      },
+      "params_finite": true,
+      "opt_state_finite": true,
+      "run_stats_finite": true,
+      "eval_walk": {
+        "beta0": {
+          "returncode": 0,
+          "wall_s": 7.98,
+          "reason": "physical_fall",
+          "duration_s": 0.9000000000000007,
+          "ctrl_out_of_01_fraction": 0.0,
+          "muscle_boundary_fraction": 0.0,
+          "mean_ctrl_abs": 0.4998971115575597
+        },
+        "beta1": {
+          "returncode": 0,
+          "wall_s": 8.47,
+          "reason": "physical_fall",
+          "duration_s": 0.9100000000000007,
+          "ctrl_out_of_01_fraction": 0.0,
+          "muscle_boundary_fraction": 0.004004470106165022,
+          "mean_ctrl_abs": 0.4982978625748865
+        }
+      },
+      "log_tail": "026-12-17 20:02:28,689][absl][INFO] - [process=0][thread=MainThread][wait_until_finished] No Save Finalize thread to wait for. Returning.\n[2026-12-17 20:02:28,689][musclemimic.algorithms.common.checkpoint_hooks][INFO] - [MuscleMimic] Saved checkpoint (sync) at update 12: /home/zrq/Documents/musclemimic/runs/v5_std_anneal_smoke/v5a_control/checkpoints/261217T120201-pid42724-7710e8/checkpoint_12\n[2026-12-17 20:02:28,689][musclemimic.algorithms.common.checkpoint_hooks][INFO] - [MuscleMimic]   Global timestep: 30,720\n[2026-12-17 20:02:28,690][absl][INFO] - [process=0][thread=MainThread][wait_until_finished] No Save Finalize thread to wait for. Returning.\n[2026-12-17 20:02:28,690][absl][INFO] - [process=0][thread=MainThread][wait_until_finished] No Save Finalize thread to wait for. Returning.\n[2026-12-17 20:02:28,690][absl][INFO] - Closing _NonBlockingMetadataStore(enable_write=True, _write_lock=<locked _thread.RLock object owner=135515612018496 count=1 at 0x7b3c8456d4c0>, _store_impl=<orbax.checkpoint._src.metadata.checkpoint._MetadataStoreImpl object at 0x7b3c846b5510>, _single_thread_executor=<concurrent.futures.thread.ThreadPoolExecutor object at 0x7b3cecd23410>, _write_futures=[])\n",
+      "lr_values_observed": [
+        5.0000002374872565e-05,
+        3.499999729683623e-05,
+        1.9999999494757503e-05,
+        4.999999873689376e-06
+      ],
+      "lr_values_expected": [
+        5e-05,
+        3.5000000000000004e-05,
+        2e-05,
+        5e-06
+      ],
+      "checks": {
+        "returncode_zero": true,
+        "increment_updates_4": true,
+        "increment_timesteps_10240": true,
+        "target_matches_resume_plus_10240": true,
+        "lr_print_first_last": true,
+        "lr_metadata_sequence": true,
+        "all_params_opt_runstats_finite": true,
+        "eval_walk_beta0_beta1_ok": true
+      },
+      "pass": true
+    },
+    "v5b_cosine": {
+      "name": "v5b_cosine",
+      "std_anneal_mode": "cosine",
+      "returncode": 0,
+      "wall_s": 38.25,
+      "log_path": "/home/zrq/Documents/musclemimic/runs/v5_std_anneal_smoke/v5b_cosine/train.log",
+      "lr_print": {
+        "first_update_lr": 5e-05,
+        "last_update_lr": 5e-06,
+        "remaining_updates": 4
+      },
+      "checkpoints": [
+        {
+          "path": "/home/zrq/Documents/musclemimic/runs/v5_std_anneal_smoke/v5b_cosine/checkpoints/261217T120254-pid44293-1d02a3/checkpoint_9",
+          "update_number": 9,
+          "global_timestep": 23040,
+          "target_global_timestep": 30720,
+          "learning_rate": 5.0000002374872565e-05,
+          "step": 8
+        },
+        {
+          "path": "/home/zrq/Documents/musclemimic/runs/v5_std_anneal_smoke/v5b_cosine/checkpoints/261217T120254-pid44293-1d02a3/checkpoint_10",
+          "update_number": 10,
+          "global_timestep": 25600,
+          "target_global_timestep": 30720,
+          "learning_rate": 3.499999729683623e-05,
+          "step": 16
+        },
+        {
+          "path": "/home/zrq/Documents/musclemimic/runs/v5_std_anneal_smoke/v5b_cosine/checkpoints/261217T120254-pid44293-1d02a3/checkpoint_11",
+          "update_number": 11,
+          "global_timestep": 28160,
+          "target_global_timestep": 30720,
+          "learning_rate": 1.9999999494757503e-05,
+          "step": 24
+        },
+        {
+          "path": "/home/zrq/Documents/musclemimic/runs/v5_std_anneal_smoke/v5b_cosine/checkpoints/261217T120254-pid44293-1d02a3/checkpoint_12",
+          "update_number": 12,
+          "global_timestep": 30720,
+          "target_global_timestep": 30720,
+          "learning_rate": 4.999999873689376e-06,
+          "step": 32
+        }
+      ],
+      "final_checkpoint": "/home/zrq/Documents/musclemimic/runs/v5_std_anneal_smoke/v5b_cosine/checkpoints/261217T120254-pid44293-1d02a3/checkpoint_12",
+      "final_metadata": {
+        "step": 32,
+        "update_number": 12,
+        "global_timestep": 30720,
+        "target_global_timestep": 30720,
+        "learning_rate": 4.999999873689376e-06,
+        "num_envs": 128,
+        "num_steps": 20,
+        "num_minibatches": 8,
+        "update_epochs": 1,
+        "schema_version": "2.2",
+        "algo_version": "PPOJax_v1",
+        "backend": "warp",
+        "env_name": "NormalizeVecReward"
+      },
+      "params_finite": true,
+      "opt_state_finite": true,
+      "run_stats_finite": true,
+      "eval_walk": {
+        "beta0": {
+          "returncode": 0,
+          "wall_s": 8.19,
+          "reason": "physical_fall",
+          "duration_s": 0.9000000000000007,
+          "ctrl_out_of_01_fraction": 0.0,
+          "muscle_boundary_fraction": 0.0,
+          "mean_ctrl_abs": 0.49989651326892215
+        },
+        "beta1": {
+          "returncode": 0,
+          "wall_s": 8.28,
+          "reason": "physical_fall",
+          "duration_s": 0.9000000000000007,
+          "ctrl_out_of_01_fraction": 0.0,
+          "muscle_boundary_fraction": 0.0,
+          "mean_ctrl_abs": 0.4993797676056642
+        }
+      },
+      "log_tail": "2026-12-17 20:03:23,437][absl][INFO] - [process=0][thread=MainThread][wait_until_finished] No Save Finalize thread to wait for. Returning.\n[2026-12-17 20:03:23,437][musclemimic.algorithms.common.checkpoint_hooks][INFO] - [MuscleMimic] Saved checkpoint (sync) at update 12: /home/zrq/Documents/musclemimic/runs/v5_std_anneal_smoke/v5b_cosine/checkpoints/261217T120254-pid44293-1d02a3/checkpoint_12\n[2026-12-17 20:03:23,437][musclemimic.algorithms.common.checkpoint_hooks][INFO] - [MuscleMimic]   Global timestep: 30,720\n[2026-12-17 20:03:23,438][absl][INFO] - [process=0][thread=MainThread][wait_until_finished] No Save Finalize thread to wait for. Returning.\n[2026-12-17 20:03:23,438][absl][INFO] - [process=0][thread=MainThread][wait_until_finished] No Save Finalize thread to wait for. Returning.\n[2026-12-17 20:03:23,438][absl][INFO] - Closing _NonBlockingMetadataStore(enable_write=True, _write_lock=<locked _thread.RLock object owner=139252625807168 count=1 at 0x7ea29c41e680>, _store_impl=<orbax.checkpoint._src.metadata.checkpoint._MetadataStoreImpl object at 0x7ea2cf324450>, _single_thread_executor=<concurrent.futures.thread.ThreadPoolExecutor object at 0x7ea2ecb60890>, _write_futures=[])\n",
+      "eval_path_pi_stddev": {
+        "pi_type": "SquashedNormal01",
+        "stddev_mean": 0.23992277681827545,
+        "stddev_min": 0.23832429945468903,
+        "stddev_max": 0.24142251908779144,
+        "expected_sigma_final": {
+          "mean": 0.23992278227444086,
+          "min": 0.23832431539121274,
+          "max": 0.24142252715703771
+        },
+        "pi_stddev_max_abs_err": 2.38412747044503e-08,
+        "saved_effective_log_std_max_abs_err": 7.174599381265523e-08
+      },
+      "lr_values_observed": [
+        5.0000002374872565e-05,
+        3.499999729683623e-05,
+        1.9999999494757503e-05,
+        4.999999873689376e-06
+      ],
+      "lr_values_expected": [
+        5e-05,
+        3.5000000000000004e-05,
+        2e-05,
+        5e-06
+      ],
+      "checks": {
+        "returncode_zero": true,
+        "increment_updates_4": true,
+        "increment_timesteps_10240": true,
+        "target_matches_resume_plus_10240": true,
+        "lr_print_first_last": true,
+        "lr_metadata_sequence": true,
+        "all_params_opt_runstats_finite": true,
+        "eval_walk_beta0_beta1_ok": true,
+        "final_checkpoint_pi_stddev_equals_rho_final_x_sigma0": true,
+        "final_saved_log_std_equals_base_plus_log_rho": true
+      },
+      "pass": true
+    }
+  },
+  "all_pass": true
+}

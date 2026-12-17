@@ -1,0 +1,547 @@
+diff --git a/fullbody/conf_fullbody.yaml b/fullbody/conf_fullbody.yaml
+index 8085094..78584b6 100644
+--- a/fullbody/conf_fullbody.yaml
++++ b/fullbody/conf_fullbody.yaml
+@@ -119,6 +119,13 @@ experiment:
+   lr_schedule_type: "linear"
+   warmup_steps: null
+   min_lr_ratio: 0.1
++  # Optional final learning rate for linear annealing (null keeps upstream decay to 0).
++  lr_end: null
++  # Optional Stage-1 v5 exploration-std schedule (default off / upstream behaviour).
++  # "cosine" freezes the learned per-actuator relative log_std and multiplies
++  # sigma by a cosine-decayed scalar rho(k), ending at std_anneal_min_ratio.
++  std_anneal_mode: "none"
++  std_anneal_min_ratio: 0.30
+   weight_decay: 0
+   normalize_env: true
+   debug:
+diff --git a/musclemimic/algorithms/common/networks.py b/musclemimic/algorithms/common/networks.py
+index 6bc5f08..bdb7d54 100644
+--- a/musclemimic/algorithms/common/networks.py
++++ b/musclemimic/algorithms/common/networks.py
+@@ -192,7 +192,7 @@ class ActorCritic(nn.Module):
+         self.activation_fn = get_activation_fn(self.activation)
+ 
+     @nn.compact
+-    def __call__(self, x):
++    def __call__(self, x, std_scale: float = 1.0):
+ 
+         x = RunningMeanStd()(x)
+ 
+@@ -226,8 +226,17 @@ class ActorCritic(nn.Module):
+         if not self.learnable_std:
+             actor_logtstd = jax.lax.stop_gradient(actor_logtstd)
+ 
++        # Optional exploration-std multiplier (Stage-1 v5 cosine annealing).
++        # ``std_scale=1.0`` keeps the exact original arithmetic.
++        if isinstance(std_scale, (int, float)) and float(std_scale) == 1.0:
++            effective_logtstd = actor_logtstd
++        else:
++            effective_logtstd = actor_logtstd + jnp.log(
++                jnp.asarray(std_scale, dtype=actor_logtstd.dtype)
++            )
++
+         if self.action_distribution == "squashed_normal":
+-            log_std = jnp.clip(actor_logtstd, self.squashed_log_std_min, self.squashed_log_std_max)
++            log_std = jnp.clip(effective_logtstd, self.squashed_log_std_min, self.squashed_log_std_max)
+             pi = SquashedNormal01(
+                 actor_mean,
+                 jnp.exp(log_std),
+@@ -235,7 +244,7 @@ class ActorCritic(nn.Module):
+                 log_std_max=self.squashed_log_std_max,
+             )
+         elif self.action_distribution == "normal":
+-            pi = distrax.MultivariateNormalDiag(actor_mean, jnp.exp(actor_logtstd))
++            pi = distrax.MultivariateNormalDiag(actor_mean, jnp.exp(effective_logtstd))
+         else:
+             raise ValueError(f"Unknown action_distribution: {self.action_distribution!r}")
+ 
+diff --git a/musclemimic/algorithms/common/optimizer.py b/musclemimic/algorithms/common/optimizer.py
+index 0708956..79c4fb1 100644
+--- a/musclemimic/algorithms/common/optimizer.py
++++ b/musclemimic/algorithms/common/optimizer.py
+@@ -20,9 +20,15 @@ def linear_lr_schedule(
+     update_epochs: int,
+     lr: float,
+     num_updates: int,
++    lr_end: float | None = None,
+ ) -> jnp.ndarray:
+     """
+-    Linear decay from lr to 0 over training.
++    Linear decay over training.
++
++    When ``lr_end`` is None (default/upstream), decay from ``lr`` to 0 using
++    the original formula ``lr * (1 - k / num_updates)``.  When ``lr_end`` is
++    given (Stage-1 v5), decay from ``lr`` at k=0 to exactly ``lr_end`` at the
++    last update k=num_updates-1.
+ 
+     Args:
+         count: optimizer step counter
+@@ -30,13 +36,19 @@ def linear_lr_schedule(
+         update_epochs: epochs per update
+         lr: base learning rate
+         num_updates: total updates
++        lr_end: optional final learning rate (None keeps upstream decay to 0)
+ 
+     Returns:
+         learning rate at current step
+     """
+     steps_per_update = num_minibatches * update_epochs
+-    frac = 1.0 - (count // steps_per_update) / num_updates
+-    return lr * frac
++    k = count // steps_per_update
++    if lr_end is None:
++        frac = 1.0 - k / num_updates
++        return lr * frac
++    denom = max(int(num_updates) - 1, 1)
++    frac = jnp.clip(1.0 - k / denom, 0.0, 1.0)
++    return jnp.asarray(lr_end, dtype=jnp.float32) + (lr - lr_end) * frac
+ 
+ 
+ def warmup_cosine_lr_schedule(
+@@ -175,6 +187,7 @@ def get_optimizer(exp: Any) -> optax.GradientTransformation:
+         lr_type = _get("lr_schedule_type", "linear")
+         warmup = _get("warmup_steps", None)
+         min_ratio = _get("min_lr_ratio", 0.0)
++        lr_end = _get("lr_end", None)
+         steps_per_update = num_minibatches * update_epochs
+ 
+         if lr_type == "warmup_cosine":
+@@ -186,6 +199,7 @@ def get_optimizer(exp: Any) -> optax.GradientTransformation:
+             def learning_rate(c):
+                 return linear_lr_schedule(
+                     c, num_minibatches, update_epochs, lr, num_updates,
++                    lr_end=lr_end,
+                 )
+     else:
+         learning_rate = lr
+diff --git a/musclemimic/algorithms/common/std_schedule.py b/musclemimic/algorithms/common/std_schedule.py
+new file mode 100644
+index 0000000..8b6bce2
+--- /dev/null
++++ b/musclemimic/algorithms/common/std_schedule.py
+@@ -0,0 +1,41 @@
++"""Exploration standard-deviation schedules for PPO.
++
++Stage-1 v5 adds an optional cosine annealing of the exploration standard
++deviation while keeping the learned per-actuator relative scales fixed:
++
++    rho(p) = rho_min + (1 - rho_min) / 2 * (1 + cos(pi * p))
++    p = k / max(N - 1, 1),  k in [0, N - 1]
++    sigma_t = rho(p) * sigma_base
++
++The schedule is applied on top of the frozen ``params["log_std"]`` via the
++``std_scale`` argument of ``ActorCritic`` so rollout and PPO update share the
++exact same ``sigma`` inside an update (importance ratio stays valid).
++"""
++
++from __future__ import annotations
++
++import math
++
++import jax.numpy as jnp
++
++
++def cosine_std_ratio(update_idx, num_updates: int, min_ratio: float = 0.30):
++    """Cosine exploration-std multiplier for update ``update_idx``.
++
++    ``update_idx=0`` returns ``1.0`` and the last update (``N-1``) returns
++    ``min_ratio``.  Accepts Python scalars or JAX arrays and returns a JAX
++    scalar so it can be traced inside ``jax.lax.scan``.
++    """
++    rho_min = float(min_ratio)
++    denom = max(int(num_updates) - 1, 1)
++    p = jnp.asarray(update_idx, dtype=jnp.float32) / jnp.asarray(float(denom), dtype=jnp.float32)
++    p = jnp.clip(p, 0.0, 1.0)
++    return rho_min + 0.5 * (1.0 - rho_min) * (1.0 + jnp.cos(jnp.pi * p))
++
++
++def cosine_std_ratio_py(update_idx: int, num_updates: int, min_ratio: float = 0.30) -> float:
++    """Python-float version of :func:`cosine_std_ratio` for reporting/tests."""
++    rho_min = float(min_ratio)
++    denom = max(int(num_updates) - 1, 1)
++    p = min(max(float(update_idx) / float(denom), 0.0), 1.0)
++    return rho_min + 0.5 * (1.0 - rho_min) * (1.0 + math.cos(math.pi * p))
+diff --git a/musclemimic/algorithms/ppo/runner.py b/musclemimic/algorithms/ppo/runner.py
+index 8aed2c5..b303312 100644
+--- a/musclemimic/algorithms/ppo/runner.py
++++ b/musclemimic/algorithms/ppo/runner.py
+@@ -57,6 +57,7 @@ from musclemimic.algorithms.common.optimizer import (
+     linear_lr_schedule,
+     warmup_cosine_lr_schedule,
+ )
++from musclemimic.algorithms.common.std_schedule import cosine_std_ratio
+ from musclemimic.algorithms.ppo.loss import (
+     approx_kl,
+     normalize_advantages,
+@@ -85,6 +86,76 @@ if TYPE_CHECKING:
+     from musclemimic.utils.metrics import MetricsHandler
+ 
+ 
++def _std_anneal_mode(config) -> str:
++    return str(config.get("std_anneal_mode", "none") or "none").lower()
++
++
++def _std_scale_for_update(config, update_idx, num_updates: int):
++    """Exploration-std multiplier for update ``update_idx`` (1.0 when off)."""
++    if _std_anneal_mode(config) != "cosine":
++        return 1.0
++    min_ratio = float(config.get("std_anneal_min_ratio", 0.30))
++    return cosine_std_ratio(update_idx, int(num_updates), min_ratio)
++
++
++def _effective_params_for_checkpoint(params, config, std_scale):
++    """Return params with the currently active annealed log_std for saving.
++
++    Training keeps ``params["log_std"]`` frozen at the base value; checkpoints
++    store ``log_std + log(std_scale)`` so ``eval_walk.py`` can load them
++    directly and observe the true annealed ``pi.stddev()``.
++    """
++    if _std_anneal_mode(config) != "cosine" or "log_std" not in params:
++        return params
++    if isinstance(std_scale, (int, float)) and float(std_scale) == 1.0:
++        return params
++    log_std = params["log_std"]
++    effective = log_std + jnp.log(jnp.asarray(std_scale, dtype=log_std.dtype))
++    if str(config.get("action_distribution", "normal")) == "squashed_normal":
++        effective = jnp.clip(
++            effective,
++            float(config.get("squashed_log_std_min", -3.0)),
++            float(config.get("squashed_log_std_max", 0.5)),
++        )
++    return {**params, "log_std": effective}
++
++
++def _checkpoint_learning_rate(config, step, base_lr: float, lr_carry):
++    """LR stored in checkpoint metadata.
++
++    When ``lr_end`` is configured (Stage-1 v5) report the actual scheduled LR
++    instead of the carried ``resume_lr_override`` value; otherwise preserve the
++    upstream behaviour exactly.
++    """
++    lr_end_cfg = config.get("lr_end", None)
++    if (
++        bool(config.get("anneal_lr", False))
++        and config.get("lr_schedule_type", "linear") == "linear"
++        and lr_end_cfg is not None
++    ):
++        steps_per_update = int(config.num_minibatches) * int(config.update_epochs)
++        # train_state.step has already advanced past this update; report the
++        # LR actually used during the update that produced the checkpoint.
++        update_count = jnp.maximum(step - steps_per_update, 0)
++        return linear_lr_schedule(
++            update_count,
++            config.num_minibatches,
++            config.update_epochs,
++            base_lr,
++            config.num_updates,
++            lr_end=float(lr_end_cfg),
++        )
++    return lr_carry
++
++
++def _current_policy_std_mean(params, config, std_scale):
++    if _std_anneal_mode(config) == "cosine":
++        effective = _effective_params_for_checkpoint(params, config, std_scale)["log_std"]
++    else:
++        effective = params["log_std"]
++    return jnp.mean(jnp.exp(effective))
++
++
+ def train(
+     rng: jax.Array,
+     env: Any,
+@@ -126,6 +197,19 @@ def train(
+ 
+     base_lr = float(config.lr)
+     use_adaptive_lr = config.get("schedule", "fixed") == "adaptive" and config.get("desired_kl", None) is not None
++    if bool(config.get("anneal_lr", False)) and config.get("lr_schedule_type", "linear") == "linear":
++        _lr_end_cfg = config.get("lr_end", None)
++        _lr_end_val = 0.0 if _lr_end_cfg is None else float(_lr_end_cfg)
++        _n_updates_cfg = int(config.get("num_updates", 0) or 0)
++        print(
++            f"[lr] linear schedule: lr={base_lr:g} -> lr_end={_lr_end_val:g} "
++            f"over {_n_updates_cfg} updates"
++        )
++    if _std_anneal_mode(config) == "cosine":
++        print(
++            f"[std] cosine annealing enabled: min_ratio={float(config.get('std_anneal_min_ratio', 0.30)):g} "
++            f"(base log_std frozen; checkpoints store effective sigma)"
++        )
+ 
+     # initialize or restore train state
+     train_state = _init_train_state(rng, env, network, tx, agent_state, config, apply_resume_resets=apply_resume_resets)
+@@ -265,9 +349,37 @@ def train(
+     steps_per_update_py = int(config.num_steps) * int(config.num_envs)
+     steps_per_update_opt_py = int(config.num_minibatches) * int(config.update_epochs)
+ 
++    if bool(config.get("anneal_lr", False)) and config.get("lr_schedule_type", "linear") == "linear":
++        _lr_end_cfg = config.get("lr_end", None)
++        _lr_end_val = None if _lr_end_cfg is None else float(_lr_end_cfg)
++        _steps_per_update = max(
++            int(config.num_minibatches) * int(config.update_epochs), 1
++        )
++        _num_updates_cfg = int(config.num_updates)
++
++        def _lr_at_opt_count(count: int) -> float:
++            k = int(count) // _steps_per_update
++            if _lr_end_val is None:
++                return float(base_lr) * (1.0 - k / float(_num_updates_cfg))
++            denom = max(_num_updates_cfg - 1, 1)
++            frac = min(max(1.0 - k / float(denom), 0.0), 1.0)
++            return _lr_end_val + (float(base_lr) - _lr_end_val) * frac
++
++        _first_lr = _lr_at_opt_count(0)
++        _last_count = max(int(remaining_updates) - 1, 0) * _steps_per_update
++        _last_lr = _lr_at_opt_count(_last_count)
++        print(
++            f"[lr] actual schedule: first_update_lr={_first_lr:.8g} "
++            f"last_update_lr={_last_lr:.8g} "
++            f"(remaining_updates={int(remaining_updates)}, schedule_num_updates={_num_updates_cfg})"
++        )
++
++    std_schedule_updates = int(remaining_updates)
++
+     # main training loop
+-    def _update_step(runner_state, unused):
++    def _update_step(runner_state, update_idx):
+         train_state, env_state, last_obs, rng, lr, val_rng, curriculum_state, reward_curriculum_state = runner_state
++        std_scale = _std_scale_for_update(config, update_idx, std_schedule_updates)
+ 
+         # Write current reward weights to env carry (baseline or curriculum-dynamic)
+         # Note: Curriculum update happens at end of step after computing early_rate
+@@ -293,6 +405,7 @@ def train(
+             env,
+             config,
+             debug_flags,
++            std_scale=std_scale,
+         )
+ 
+         maybe_profile_traj_batch(traj_batch, debug_flags)
+@@ -396,6 +509,7 @@ def train(
+             {"params": train_state.params, "run_stats": train_state.run_stats},
+             last_obs,
+             mutable=["run_stats"],
++            std_scale=std_scale,
+         )
+         _, last_val = y
+         terminal_mask = jnp.logical_or(traj_batch.absorbing, traj_batch.traj_end)
+@@ -425,6 +539,7 @@ def train(
+             config,
+             base_lr,
+             use_adaptive_lr,
++            std_scale=std_scale,
+         )
+ 
+         (
+@@ -466,16 +581,18 @@ def train(
+             config,
+             mh,
+             counter,
++            std_scale=std_scale,
+         )
+ 
+         # debug logging
+         maybe_debug_callback(env_state, config, debug_flags)
+ 
+         # checkpointing
++        ckpt_lr = _checkpoint_learning_rate(config, train_state.step, base_lr, lr)
+         _handle_checkpointing(
+             train_state,
+             rng,
+-            lr,
++            ckpt_lr,
+             counter,
+             updates_done,
+             base_global_ts0_py,
+@@ -484,6 +601,7 @@ def train(
+             agent_conf,
+             env,
+             target_global_ts,
++            std_scale=std_scale,
+         )
+ 
+         # Logging
+@@ -494,7 +612,7 @@ def train(
+                 is_validation_update,
+             )
+ 
+-            policy_std_mean = jnp.mean(jnp.exp(train_state.params["log_std"]))
++            policy_std_mean = _current_policy_std_mean(train_state.params, config, std_scale)
+ 
+             # Current learning rate
+             if config.anneal_lr:
+@@ -506,9 +624,11 @@ def train(
+                         config.get("min_lr_ratio", 0.0),
+                     )
+                 else:
++                    lr_end_cfg = config.get("lr_end", None)
+                     current_lr = linear_lr_schedule(
+                         train_state.step, config.num_minibatches, config.update_epochs,
+                         base_lr, config.num_updates,
++                        lr_end=None if lr_end_cfg is None else float(lr_end_cfg),
+                     )
+             elif use_adaptive_lr:
+                 current_lr = lr
+@@ -716,9 +836,13 @@ def train(
+     if hasattr(env, "mjx_backend") and env.mjx_backend == "warp":
+         print("using warp backend...")
+ 
+-    runner_state, metrics = jax.lax.scan(_update_step, runner_state, None, remaining_updates)
++    update_indices = jnp.arange(int(remaining_updates), dtype=jnp.int32)
++    runner_state, metrics = jax.lax.scan(_update_step, runner_state, update_indices)
+ 
+     # final checkpoint
++    final_std_scale = _std_scale_for_update(
++        config, max(int(remaining_updates) - 1, 0), std_schedule_updates
++    )
+     _save_final_checkpoint(
+         runner_state,
+         base_global_ts0_py,
+@@ -727,6 +851,7 @@ def train(
+         agent_conf,
+         env,
+         target_global_ts,
++        std_scale=final_std_scale,
+     )
+ 
+     return {
+@@ -889,7 +1014,8 @@ def _handle_no_training(config, agent_state_cls, train_state, base_lr, base_glob
+ 
+ 
+ def _collect_trajectories(
+-    train_state, env_state, last_obs, rng, lr, val_rng, curriculum_state, network, env, config, debug_flags
++    train_state, env_state, last_obs, rng, lr, val_rng, curriculum_state, network, env, config, debug_flags,
++    std_scale=1.0,
+ ):
+     """Collect trajectories via jax.lax.scan."""
+     traj_split_points = jnp.asarray(env.th.traj.data.split_points)
+@@ -902,6 +1028,7 @@ def _collect_trajectories(
+             {"params": train_state.params, "run_stats": train_state.run_stats},
+             last_obs,
+             mutable=["run_stats"],
++            std_scale=std_scale,
+         )
+         pi, value = y
+         train_state = train_state.replace(run_stats=updates["run_stats"])
+@@ -942,7 +1069,8 @@ def _collect_trajectories(
+     return jax.lax.scan(_env_step, runner_state, None, config.num_steps)
+ 
+ 
+-def _update_network(train_state, traj_batch, advantages, targets, rng, lr, network, config, base_lr, use_adaptive_lr):
++def _update_network(train_state, traj_batch, advantages, targets, rng, lr, network, config, base_lr, use_adaptive_lr,
++                    std_scale=1.0):
+     """Run PPO update epochs."""
+ 
+     def _update_epoch(update_state, unused):
+@@ -962,10 +1090,17 @@ def _update_network(train_state, traj_batch, advantages, targets, rng, lr, netwo
+                     pi, value, moe_metrics = y
+                     moe_loss, gate_ent, exp_var, top2, gw_mean, gw_std = aggregate_moe_metrics(moe_metrics)
+                 else:
++                    params_for_loss = params
++                    if _std_anneal_mode(config) == "cosine" and "log_std" in params:
++                        params_for_loss = {
++                            **params,
++                            "log_std": jax.lax.stop_gradient(params["log_std"]),
++                        }
+                     y, _ = network.apply(
+-                        {"params": params, "run_stats": train_state.run_stats},
++                        {"params": params_for_loss, "run_stats": train_state.run_stats},
+                         traj_batch.obs,
+                         mutable=["run_stats"],
++                        std_scale=std_scale,
+                     )
+                     pi, value = y
+                     moe_loss, gate_ent, exp_var, top2, gw_mean, gw_std = zero_moe_metrics()
+@@ -1009,7 +1144,15 @@ def _update_network(train_state, traj_batch, advantages, targets, rng, lr, netwo
+                 scale = lr / jnp.asarray(base_lr, dtype=jnp.float32)
+                 grads = jax.tree.map(lambda g: g * scale.astype(g.dtype), grads)
+ 
++            base_log_std = train_state.params["log_std"] if "log_std" in train_state.params else None
+             train_state = train_state.apply_gradients(grads=grads)
++            if (
++                base_log_std is not None
++                and _std_anneal_mode(config) == "cosine"
++            ):
++                train_state = train_state.replace(
++                    params={**train_state.params, "log_std": base_log_std}
++                )
+             return train_state, (total_loss, *aux)
+ 
+         train_state, traj_batch, advantages, targets, rng, lr = update_state
+@@ -1119,7 +1262,7 @@ def _compute_training_metrics(traj_batch, config):
+     )
+ 
+ 
+-def _run_validation(train_state, val_rng, val_env, config, mh, counter):
++def _run_validation(train_state, val_rng, val_env, config, mh, counter, std_scale=1.0):
+     """Run validation if scheduled."""
+     debug_flags = DebugFlags.from_config(config.get("debug", False))
+ 
+@@ -1131,6 +1274,7 @@ def _run_validation(train_state, val_rng, val_env, config, mh, counter):
+                 {"params": train_state.params, "run_stats": train_state.run_stats},
+                 last_obs,
+                 mutable=["run_stats"],
++                std_scale=std_scale,
+             )
+             pi, _ = y
+             train_state = train_state.replace(run_stats=updates["run_stats"])
+@@ -1434,6 +1578,7 @@ def _handle_checkpointing(
+     agent_conf,
+     env,
+     target_global_timestep=0,
++    std_scale=1.0,
+ ):
+     """Handle periodic checkpointing."""
+     save_ckpt_enabled = bool(getattr(config, "save_checkpoints", False))
+@@ -1468,11 +1613,13 @@ def _handle_checkpointing(
+     else:
+         ckpt_cb, _ = cached[1:]
+ 
++    ckpt_params = _effective_params_for_checkpoint(train_state.params, config, std_scale)
++
+     def _do_checkpoint():
+         return jax.experimental.io_callback(
+             ckpt_cb,
+             jnp.int32(0),
+-            train_state.params,
++            ckpt_params,
+             train_state.run_stats,
+             train_state.opt_state,
+             jnp.asarray(train_state.step, dtype=jnp.int32),
+@@ -1500,6 +1647,7 @@ def _save_final_checkpoint(
+     agent_conf,
+     env,
+     target_global_timestep=0,
++    std_scale=1.0,
+ ):
+     """Save final checkpoint at end of training."""
+     from musclemimic.algorithms.common.checkpoint_hooks import create_jax_checkpoint_host_callback
+@@ -1530,15 +1678,24 @@ def _save_final_checkpoint(
+         ckpt_cb, _ = cached[1:]
+ 
+     final_train_state = runner_state[0]
++    final_params = _effective_params_for_checkpoint(
++        final_train_state.params, agent_conf.config.experiment, std_scale
++    )
++    final_lr = _checkpoint_learning_rate(
++        agent_conf.config.experiment,
++        final_train_state.step,
++        float(agent_conf.config.experiment.lr),
++        runner_state[4],
++    )
+     # runner_state = (train_state, env_state, last_obs, rng, lr, val_rng, curriculum_state, reward_curriculum_state)
+     jax.experimental.io_callback(
+         ckpt_cb,
+         jnp.int32(0),
+-        final_train_state.params,
++        final_params,
+         final_train_state.run_stats,
+         final_train_state.opt_state,
+         jnp.asarray(final_train_state.step, dtype=jnp.int32),
+         jnp.asarray(updates_done, dtype=jnp.int32),
+         runner_state[3],  # rng
+-        runner_state[4],  # lr
++        final_lr,
+     )
